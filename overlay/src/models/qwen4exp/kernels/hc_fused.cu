@@ -2194,6 +2194,12 @@ bool cn_maps(const HcFusedArgs& h, CUtensorMap* tm) {
 }  // namespace
 #endif
 
+#if defined(HC_FUSED_VARIANT) && BASALT_CUDA_CC == 86 && HC_FUSED_N == 2048
+namespace {
+#include "hc_shared_a3b.cuh"
+}
+#endif
+
 // chain: a later tile of a wide window (HcLaunch::chain); early_after: the next tile let in once this one waited
 static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = false, bool early_after = false) {
     const DevInfo& d = dev_info();
@@ -2264,6 +2270,17 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
             std::exit(1);
         }
         std::memcpy(L.tm, maps, sizeof L.tm);
+    }
+#endif
+#if defined(HC_FUSED_VARIANT) && BASALT_CUDA_CC == 86 && HC_FUSED_N == 2048
+    if (L.reuse_norm && a.T >= 2 && !a.w_router && !a.pub_ctr && !a.c_parts && !g_dbg && !chain && !early_after) {
+        static const bool logged = [] {
+            basalt::log::info("basalt hc", "SM86 HC8: shared input, low-rank activation and FP16 pair in 2-8 row windows");
+            return true;
+        }();
+        (void) logged;
+        hc_common_read(L, (cudaStream_t)stream);
+        return;
     }
 #endif
     const bool use_i8 = d.major >= 9 && a.i8_down != nullptr;
