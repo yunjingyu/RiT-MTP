@@ -6,7 +6,6 @@
 #include <chrono>
 #include "../rit/confidence.hpp"
 #include <cerrno>
-namespace profiler { void begin(); }
 #include <cub/block/block_radix_sort.cuh>
 #include <cub/block/block_reduce.cuh>
 #include <cstring>
@@ -184,7 +183,7 @@ __global__ void __launch_bounds__(256) vi_score(const uint4* __restrict__ codes,
     float my = -INFINITY;
     constexpr int U = 4;   // rows whose loads are out at once
     for (int j0 = 0; j0 < 8; j0 += U) {
-        
+
         uint4 c[U];
         uint32_t s[U];
 #pragma unroll

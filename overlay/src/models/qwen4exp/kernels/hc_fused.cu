@@ -2367,11 +2367,13 @@ static void hc_fused_read_wide(const HcFusedArgs& a, void* stream) {
 void hc_fused_read_a3b(const HcFusedArgs& a, void* stream);
 #define HC_FUSED_DISPATCH 1
 #endif
+#if defined(HC_FUSED_VARIANT) && HC_FUSED_N == 2048
 void mtp_hc_read(const HcFusedArgs& a, void* stream){
     if(a.T==1 && a.n_embd==2048 && !a.w_router && !hc_fp8_mix_has(a.w_down))
         hc_fused_read_tile(a,stream,false,false,true);
     else hc_fused_read(a,stream);
 }
+#endif
 void HC_FUSED_READ(const HcFusedArgs& a, void* stream) {
 #ifdef HC_FUSED_DISPATCH
     if (a.n_embd == 2048) {   // the 2048-wide shape: the pack's hc_fp8 rows read as NInfer's FP8 mix chain, else the 8-bit copies' read built at that width
