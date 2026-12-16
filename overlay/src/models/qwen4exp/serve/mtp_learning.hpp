@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 #pragma once
 #include "basalt/core/draft_cum.hpp"
 #include <string>

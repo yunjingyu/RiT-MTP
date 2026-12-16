@@ -1,3 +1,10 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+extern "C" void rm_observe(int,int,const int*,const int*);
+#include <cstdio>
+#include "../rit/chain_stats.hpp"
+extern "C" void rm_after(int),rm_confirm(const int*,const int*,int,int,bool,int);
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 // src/models/qwen4exp/serve/qfn_solo.cpp - a start without slots (a KV format whose attention cannot run batch windows): the
 // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
@@ -220,6 +227,19 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
 Result QfnEngine::solo_kept(int keep) {
     std::string e;
     solo_kept_ = keep;
+    if(learn_on_ && solo_own_ && solo_T_>1)
+        rm_observe(solo_T_-1,keep,solo_out,solo_draft_);
+    if (solo_rule_now_.on==-2.f && solo_T_>1 && solo_own_){
+        chain_feedback.observe(solo_conf_,solo_T_-1,keep-1);
+        float joint=1.f;
+        for(int i=0;i<solo_T_-1;++i){
+            joint*=core::chain_acc(solo_rule_now_,i,solo_conf_[i]);
+            if(joint<solo_cum_.th()){
+                ++chain_feedback.retained;
+                chain_feedback.retained_ok+=int(i<keep-1);
+            }
+        }
+    }
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
     if (learn_on_) learning_.observe(solo_conf_, solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
@@ -245,7 +265,12 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
     if (!mtp_on) return {Status::NotImplemented, "this model has no drafter"};
     const int a = solo_kept_ - 1;
     if (pos != solo_pos_ + solo_kept_) return {Status::Error, "qwen4exp: drafts after a window the session did not keep"};
+    rm_confirm(solo_out,solo_draft_,solo_kept_,solo_T_,solo_own_,anchor);
     solo_out[a] = anchor;
+    if(chain_feedback.fresh && learn_on_ && solo_rule_on_ && basalt::core::exp_flag("mtp_predict",0)){
+        solo_cum_=basalt::core::DraftCumAdapt(draft_table());
+        chain_feedback.fresh=false;
+    }
     mtp.set_cum_th(solo_cum_.th());
     mtp.set_host_th(solo_cum_.th());
     if (solo_rule_on_) {
@@ -256,6 +281,7 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
         if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0) {
             const int rows = solo_skipped_ ? 0 : solo_T_;
             if (learn_on_ && rows <= core::kDraftRuleMax + 1 && solo_rule_.warm[rows] >= 2) learning_.observe_ms(rows, ms);
+            chain_feedback.paid(rows,ms);
             solo_rule_.observe_ms(rows, ms);
         }
         solo_w0_ = now;
@@ -280,7 +306,10 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
             if (mtp.kept_end(ms_id) != solo_pos_) mtp.drop_rows(ms_id);
             else if (!mtp.flush(ms_id, e)) return {Status::Error, e};
         }
-        if (basalt::core::exp_flag("mtp_predict", 0)) solo_rule_now_.on = -1.0f;
+        if (basalt::core::exp_flag("mtp_predict", 0)) {
+            if(learn_on_) chain_feedback.fill(solo_rule_now_);
+            else solo_rule_now_.on=-1.f;
+        }
         mtp.set_rule(&solo_rule_now_);
     }
     if (const int32_t* top = ver.top_ids()) mtp.note_candidates(top, (a + 1) * basalt::core::Verifier::kTopIds);
@@ -291,12 +320,18 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
         if (hook != nullptr) (*hook)();
         rank_ahead();   // the host waits on the drafts from here
     });
+    const auto profile_start = std::chrono::steady_clock::now();
     const bool drafted = mtp.draft_from(ver.final_R_all(), solo_T_, solo_out, solo_pos_, a, solo_draft_, e, solo_conf_, &solo_chain_);
+    const float dt=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-profile_start).count();
     mtp.set_launch_hook(nullptr);
     mtp.set_rule(nullptr);   // (a batch window's chains keep the threshold)
     if (!drafted) return {Status::Error, e};
     if (!flushed || !ver.commit_flush(ce)) return {Status::Error, ce};
+    rm_after(solo_chain_);
     solo_n_ = solo_chain_;
+    if(solo_rule_now_.on==-2.f){
+        chain_feedback.drafted(solo_chain_,dt);
+    }
     return {};
 }
 

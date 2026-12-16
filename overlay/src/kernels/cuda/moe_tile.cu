@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // src/kernels/cuda/moe_tile.cu - a decode window's routed experts on tensor cores (moe_ffn.hpp): expert_tile.cuh's
 // products over moe_plan's groups, FP32 accumulation. NVFP4 runs on the pipelined kernels of kernels/cuda/expert_tma.cuh
 // with f16 activation rows at xh_pos; MXFP8 on expert_tile.cuh's own kernels with bf16 rows at xh_pos. An entry's bits

@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // src/models/qwen4exp/serve/qfn_session.hpp - a Flash-Next slot as a session of the shared engine: its windows on the engine's
 // verifier over the slot's own state, its cells and running state, its prompt reads and its drafts.
 #pragma once

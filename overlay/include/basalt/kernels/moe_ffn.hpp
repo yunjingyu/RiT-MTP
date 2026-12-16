@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // include/basalt/kernels/moe_ffn.hpp - the routed-expert FFN of a dense-stack layer: a softmax router picks `n_used` of
 // `n_expert` SwiGLU experts per token, a shared expert (an ordinary FFN the caller runs) is gated by a sigmoid, and the
 // layer's output joins the BF16 residual.

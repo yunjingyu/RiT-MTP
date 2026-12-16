@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 #include "common.hpp"
 
 namespace basalt::core {
@@ -9,16 +12,22 @@ using namespace mtp_detail;
 // own weights right after the hc read, beside the K/V append.
 void MtpDrafter::pf_fork(cudaStream_t from) {
     if (!par_) return;
+    const auto draft_weight = [&](const char* name) -> const void* {
+        for (const auto& t : tensors_) if (t.kind == "q8_0" && t.name == name)
+            return t.dev ? t.dev : (dense_ + t.off);
+        return nullptr;
+    };
+
     const ModelGeometry& g = *g_;
     const int64_t N = g.n_embd, NH = g.n_head, HD = g.head_dim, NKV = g.n_head_kv;
-    auto q8_bytes = [&](int64_t rows, int64_t cols) { return (size_t) (rows * (cols / 32) * 34); };
+    auto q8_bytes = [&](int64_t rows, int64_t cols) { return (size_t) (rows * (cols / 32) * (std::getenv("RM_Q4")?18:34)); };
     auto pf = [&](const void* w, size_t bytes) { basalt::kernels::dense_tc_l2_prefetch(w, bytes, cs3_); };
     cudaEventRecord(ev_pf_, from);
     cudaStreamWaitEvent(cs3_, ev_pf_, 0);
-    pf(q8("fc_embedding.weight"), q8_bytes(N, N));
-    pf(q8("self_attn.k_proj.weight"), q8_bytes(NKV * HD, N));
-    pf(q8("self_attn.v_proj.weight"), q8_bytes(NKV * HD, N));
-    pf(q8("self_attn.o_proj.weight"), q8_bytes(N, NH * HD));
+    pf(draft_weight("fc_embedding.weight"), q8_bytes(N, N));
+    pf(draft_weight("self_attn.k_proj.weight"), q8_bytes(NKV * HD, N));
+    pf(draft_weight("self_attn.v_proj.weight"), q8_bytes(NKV * HD, N));
+    pf(draft_weight("self_attn.o_proj.weight"), q8_bytes(N, NH * HD));
     pf_open_ = true;
 }
 
@@ -36,7 +45,7 @@ bool MtpDrafter::step_end(int j) {
     using namespace basalt::kernels;
     const CondTail* c = ctail_;
     if (!mtp_step_end(out_ids_, row_ + 1, tok_, m_out_, j, probs_, m_prob_, c ? c->h : nullptr, c ? c->n : 0, row_ + 3,
-                      m_prob_, cs_))
+                      probs_ + max_t_, cs_))
         return false;
     ctail_done_ = c != nullptr;
     return true;

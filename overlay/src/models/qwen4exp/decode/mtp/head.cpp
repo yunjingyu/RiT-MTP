@@ -1,3 +1,7 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+extern "C" void rm_dense(const void*,void*,int,bool);
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
@@ -135,8 +139,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
     }
     if (screen_mode == 1) {
         if (g_->n_embd != 2048 || !kernels::q4_head2_type_supported(head->type()) ||
-            !head->weights() || head->planes() || q4_mode() || exp_flag("spec_log", 0)) {
-            err = "mtp_head2 needs 2048-wide plain Q6_K or Q8_0, without mtp_q4head or spec_log";
+            (!head->weights() && !head->i8()) || head->planes() || q4_mode() || exp_flag("spec_log", 0)) {
+            err = "mtp_head2 needs 2048-wide plain Q6_K or INT8, without mtp_q4head or spec_log";
             return false;
         }
         if (!screen_) {
@@ -144,10 +148,48 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             if (cudaMalloc(&screen_, nb) != cudaSuccess || cudaMalloc(&screen_scr_, sb) != cudaSuccess) {
                 err = "mtp_head2: screen and scratch do not fit"; return false;
             }
-            try { kernels::q4_head2_pack(head->weights(), head->type(), 2048, n_vocab_, screen_, nullptr); }
+            try { kernels::q4_head2_pack(head->i8()?head->i8():head->weights(), head->type(), 2048, n_vocab_, screen_, nullptr); }
             catch (const std::exception& ex) { err = ex.what(); return false; }
             if (cudaDeviceSynchronize() != cudaSuccess) { err = "mtp_head2: packing failed"; return false; }
-            vram_ += nb + sb;
+                    if(std::getenv("RM_Q4")){
+            if(g_->n_embd!=2048 || g_->n_ff!=512)exit(29);
+            long long bytes=0;
+            unsigned char* qbase=nullptr;
+            size_t room=0,used=0;
+            for(const auto& t:tensors_) if(t.kind=="q8_0" && t.name=="self_attn.q_proj.weight"){
+                if(t.dev || t.bytes%34)exit(51);
+                const size_t qbytes=(t.bytes/34)*18;
+                qbase=dense_+t.off+qbytes;room=t.bytes-qbytes;
+            }
+            if(!qbase||room<5898240)exit(52);
+            // Convert query before reusing any part of its input.
+            for(const auto& t:tensors_) if(t.kind=="q8_0" && t.name=="self_attn.q_proj.weight"){
+                if(t.rows*t.cols/32*34!=t.bytes)exit(55);
+                rm_dense(dense_+t.off,dense_+t.off,int(t.rows*t.cols),true);
+            }
+
+            for(auto &t:tensors_) if(t.kind=="q8_0" && ((t.name.find("self_attn.")==0 && t.name.find("indexer")==std::string::npos)||t.name.find("fc_")==0||t.name.find("mlp.shared_expert.")==0)){
+                if(t.rows*t.cols/32*34!=t.bytes)exit(33);
+                const bool retain=t.name=="fc_hidden.weight"||t.name=="fc_embedding.weight"||
+                                  t.name=="self_attn.k_proj.weight"||t.name=="self_attn.v_proj.weight";
+                if(t.dev)exit(53);
+                unsigned char* original=dense_+t.off;
+                unsigned char* dest=original;
+                if(retain){
+                    const size_t len=(t.bytes/34)*18;
+                    if(len>room-used)exit(54);
+                    dest=qbase+used;used+=len;
+                    t.dev=dest;
+                }
+                if(t.name!="self_attn.q_proj.weight")rm_dense(original,dest,int(t.rows*t.cols),t.name=="fc_embedding.weight");
+                bytes+=t.bytes;
+                fprintf(stderr,"RIT Q4 %s %lld bytes\n",t.name.c_str(),(long long)t.bytes);
+            }
+            if(bytes!=41222144 || used!=5898240)exit(33);
+            fprintf(stderr,"RIT preserved Q8 for draft KV, Q4 views %zu of %zu spare bytes\n",used,room);
+            fprintf(stderr,"RIT Q4 only %lld bytes, HC8 and S2 original\n",bytes);
+        }
+vram_ += nb + sb;
             basalt::log::info("basalt mtp", "head2: %lld rows, width 2048, %.2f MiB, exact shortlist from type %d",
                               (long long)n_vocab_, (nb + sb) / 1048576.0, head->type());
         }
@@ -298,6 +340,44 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         try { kernels::q4_head2_pack(head->weights(), head->type(), 2048, n_dvocab_, screen_, nullptr, dvocab_); }
         catch (const std::exception& ex) { err = ex.what(); return false; }
         if (cudaDeviceSynchronize() != cudaSuccess) { err = "mtp_head2: mapped packing failed"; return false; }
+        if(std::getenv("RM_Q4")){
+            if(g_->n_embd!=2048 || g_->n_ff!=512)exit(29);
+            long long bytes=0;
+            unsigned char* qbase=nullptr;
+            size_t room=0,used=0;
+            for(const auto& t:tensors_) if(t.kind=="q8_0" && t.name=="self_attn.q_proj.weight"){
+                if(t.dev || t.bytes%34)exit(51);
+                const size_t qbytes=(t.bytes/34)*18;
+                qbase=dense_+t.off+qbytes;room=t.bytes-qbytes;
+            }
+            if(!qbase||room<5898240)exit(52);
+            // Convert query before reusing any part of its input.
+            for(const auto& t:tensors_) if(t.kind=="q8_0" && t.name=="self_attn.q_proj.weight"){
+                if(t.rows*t.cols/32*34!=t.bytes)exit(55);
+                rm_dense(dense_+t.off,dense_+t.off,int(t.rows*t.cols),true);
+            }
+
+            for(auto &t:tensors_) if(t.kind=="q8_0" && ((t.name.find("self_attn.")==0 && t.name.find("indexer")==std::string::npos)||t.name.find("fc_")==0||t.name.find("mlp.shared_expert.")==0)){
+                if(t.rows*t.cols/32*34!=t.bytes)exit(33);
+                const bool retain=t.name=="fc_hidden.weight"||t.name=="fc_embedding.weight"||
+                                  t.name=="self_attn.k_proj.weight"||t.name=="self_attn.v_proj.weight";
+                if(t.dev)exit(53);
+                unsigned char* original=dense_+t.off;
+                unsigned char* dest=original;
+                if(retain){
+                    const size_t len=(t.bytes/34)*18;
+                    if(len>room-used)exit(54);
+                    dest=qbase+used;used+=len;
+                    t.dev=dest;
+                }
+                if(t.name!="self_attn.q_proj.weight")rm_dense(original,dest,int(t.rows*t.cols),t.name=="fc_embedding.weight");
+                bytes+=t.bytes;
+                fprintf(stderr,"RIT Q4 %s %lld bytes\n",t.name.c_str(),(long long)t.bytes);
+            }
+            if(bytes!=41222144 || used!=5898240)exit(33);
+            fprintf(stderr,"RIT preserved Q8 for draft KV, Q4 views %zu of %zu spare bytes\n",used,room);
+            fprintf(stderr,"RIT Q4 only %lld bytes, HC8 and S2 original\n",bytes);
+        }
         vram_ += nb + sb;
         basalt::log::info("basalt mtp", "head2 mapped: %lld / %lld rows, %.2f MiB, exact Q6_K shortlist",
                           (long long)n_tier1_, (long long)n_dvocab_, (nb + sb) / 1048576.0);

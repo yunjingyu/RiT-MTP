@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // include/basalt/model/adapter.hpp - the seam between the shared engine and one model.
 //
 // Shared code (core, kernels, tiers, cache, server) sees a model only through `ModelDesc` and this interface.

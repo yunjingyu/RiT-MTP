@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // SM86 A3B HC8: real pack matrices, seeded activations, in-place and head reads.
 #include "basalt/core/diag.hpp"
 #include "basalt/core/model_file.hpp"

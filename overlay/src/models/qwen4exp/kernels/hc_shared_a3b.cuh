@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // A3B HC8 for SM86. Four nodes in the caller's stream/graph. The stream edges
 // publish each shared result without spin-waiting for another block to run.
 // xn holds R' * norm and lg64 (unused on A3B without a router) holds two
@@ -57,7 +60,8 @@ __global__ void __launch_bounds__(128, 2) hc_common_down_kernel(const __grid_con
     asm volatile("cp.async.wait_group 0;\n" ::: "memory");
     __syncthreads();
     if (row >= CN_ROWS || !q) return;
-#pragma unroll 1
+    constexpr int unroll_iters = T<=4 ? 4 : 1;
+#pragma unroll unroll_iters
     for (int j = lane; j < CN_W / 8; j += 32) {
         const int p = off + j * 8;
         const uint2 q0 = *reinterpret_cast<const uint2*>(q + p);
@@ -174,11 +178,36 @@ __global__ void __launch_bounds__(256, 2) hc_common_up_kernel(const __grid_const
     }
 }
 
+
+__global__ void hc_row_down(const __grid_constant__ HcLaunch l){
+    const int hs=blockIdx.y,lane=threadIdx.x&31;
+    const int row=8*blockIdx.x+2*(threadIdx.x>>5);
+    if(row>=CN_ROWS)return;
+    const bool inj=row>=LR;
+    const auto q=inj?l.a.q_inject:l.a.q_down;
+    const auto sc=inj?l.a.s_inject:l.a.s_down;
+    if(!q)return;
+    const int off=(inj?row-LR:row)*D+hs*CN_W;
+    float a=0,b=0;
+    #pragma unroll
+    for(int j=lane;j<CN_W/8;j+=32){
+        const int p=off+j*8;
+        const uint2 v=*reinterpret_cast<const uint2*>(q+p);
+        const uint2 w=*reinterpret_cast<const uint2*>(q+p+D);
+        const auto src=reinterpret_cast<const float4*>(l.a.xn+hs*CN_W+j*8);
+        const float4 x=src[0],y=src[1];
+        a=fmaf(h2f(sc[p/G8]),dot8ff(i8x4_f(v.x),i8x4_f(v.y),x,y),a);
+        b=fmaf(h2f(sc[(p+D)/G8]),dot8ff(i8x4_f(w.x),i8x4_f(w.y),x,y),b);
+    }
+    a=warp_sum(a);b=warp_sum(b);
+    if(!lane){l.cnp[hs*CN_ROWS+row]=a;l.cnp[hs*CN_ROWS+row+1]=b;}
+}
 void hc_common_read(const HcLaunch& l, cudaStream_t stream) {
     const int t = l.a.T;
     hc_common_x_kernel<<<dim3(CN_HS,t), THREADS, 0, stream>>>(l);
     const dim3 grid(LR / 8 + (l.a.q_inject != nullptr), CN_HS);
     switch (t) {
+        case 1: hc_row_down<<<grid,128,0,stream>>>(l); break;
 #define HC_DOWN(T) case T: hc_common_down_kernel<T><<<grid,128,0,stream>>>(l); break
         HC_DOWN(2); HC_DOWN(3); HC_DOWN(4); HC_DOWN(5); HC_DOWN(6); HC_DOWN(7); HC_DOWN(8);
 #undef HC_DOWN

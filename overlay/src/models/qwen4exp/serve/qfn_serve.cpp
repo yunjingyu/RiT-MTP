@@ -1,3 +1,8 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+
+extern "C" void rm_arm(),rm_end();
 // src/models/qwen4exp/serve/qfn_serve.cpp - Flash-Next's engine handed to the shared server: the slots' sessions, the model they
 // belong to, and the checks that run in place of serving.
 #include "basalt/core/elastic_kv.hpp"
@@ -294,8 +299,8 @@ int QfnEngine::serve() {
                             xcache.slots(), o.max_context, o.kv)) return 1;
     }
     loan_return_ready_ = true;
-    const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
-    if (learn_on_) learning_.finish();
+    rm_arm(); const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
+    rm_end(); if (learn_on_) learning_.finish();
     at_exit();
     return code;
 }

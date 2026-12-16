@@ -1,3 +1,9 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+#include <cstdio>
+#include "../rit/chain_stats.hpp"
+extern "C" void rm_reset();
 // src/models/qwen4exp/serve/qfn_session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
 // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
 #include "basalt/core/diag.hpp"
@@ -367,6 +373,10 @@ int QfnSession::own_window(const float* chance, int n) const {
     // DMTP has already paid for both T1 and the parallel block. Keep more of
     // that block when the extra verification rows cost less than another round.
     const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th();
+    if(solo_now() && e_.solo_rule_on_ && e_.solo_rule_now_.on==-2.f && !e_.df_on && !e_.dm_on){
+        while(T<cap && T-1<n && basalt::core::chain_submit(chance,T-1,threshold,e_.solo_rule_now_))++T;
+        return T;
+    }
     while (T < cap && T - 1 < n && basalt::core::draft_keep(cum.table, chance, T - 1, threshold)) ++T;
     return T;
 }
@@ -573,7 +583,7 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     return {Status::Error, err};
 }
 
-void QfnSession::end_prompt() {
+void QfnSession::end_prompt() { rm_reset(); chain_feedback.reset();
     if (e_.learn_on_) e_.learning_.finish();  // also close cancelled or batched requests
     if (!reading_) return;
     reading_ = false;

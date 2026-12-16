@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // Full A3B geometry. +/-1 and +/-3 have exact 2-bit codes at scale 2.
 // A random sign vector makes this a CPU double-precision softmax oracle,
 // including two close rows outside the normal short draft vocabulary.

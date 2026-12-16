@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // src/kernels/cuda/iq_kernels.cu - see include/basalt/kernels/iq_kernels.hpp.
 //
 // The dot products (vec_dot_*_q8_1), the dequantizers and the q8_1 quantizer are transcribed from llama.cpp
@@ -3564,7 +3567,7 @@ __global__ void __launch_bounds__(128) embed_rows_kernel(int ty, const uint8_t* 
     const int32_t tok = tokens[t];
     const uint8_t* row = (tok < n_hot ? hot : table) + (size_t) tok * row_bytes;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    for (int64_t b = warp; b < n_embd / QK_K; b += 4)
+    for (int64_t b = 4*blockIdx.y+warp; b < n_embd / QK_K; b += 4*gridDim.y)
         dq_dispatch<float>(ty, row, b, y + (size_t) t * n_embd + b * QK_K, lane);
 }
 }  // namespace
@@ -3575,7 +3578,7 @@ void iq_embed_rows(int t, const void* table, size_t row_bytes, const int32_t* to
     if (n_embd % 256 != 0 || !embed_type_supported(t)) { basalt::log::error("basalt", "iq_embed_rows: bad arguments"); std::exit(1); }
     if (hot == nullptr) n_hot = 0;
     // a block a token: the grid is a token count (at most 2^31 - 1), not limited as a grid's y dimension is
-    embed_rows_kernel<<<(unsigned) n_tok, 128, 0, (cudaStream_t) stream>>>(
+    embed_rows_kernel<<<dim3((unsigned)n_tok,n_tok==1 && n_embd==2048?2:1), 128, 0, (cudaStream_t) stream>>>(
         t, (const uint8_t*) table, (const uint8_t*) hot, n_hot, row_bytes, tokens, n_embd, out);
     check("iq_embed_rows");
 }

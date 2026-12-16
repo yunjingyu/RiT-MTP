@@ -1,3 +1,9 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+extern "C" void rm_finish();
+#include <cstdio>
+#include "../rit/chain_stats.hpp"
 // Persistent calibration adapted from PolyStrata guesses.hpp. Same bins and decay.
 // Keep the device's existing DraftRule and the window controller on the same prior.
 #include "mtp_learning.hpp"
@@ -119,6 +125,8 @@ void MtpLearning::fill(core::DraftRule& r, const core::DraftRuleAdapt& recent) c
 }
 
 void MtpLearning::finish() {
+    rm_finish();
+    chain_feedback.reset();
     before_ = 0;
     if (!dirty_) return;
     try {

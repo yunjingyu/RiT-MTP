@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // Compare all R8 multiple-column layouts against native MMVQ, including an incomplete final CTA.
 #include "basalt/core/diag.hpp"
 #include "basalt/kernels/native_mmvq.hpp"

@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // src/models/qwen4exp/kernels/hc_fused.cu - see include/basalt/models/qwen4exp/kernels/hc_fused.hpp.
 //
 // Built WITHOUT fast math, like fused_gr.cu, so the hc arithmetic below is fused_gr.cu's expressions compiled the
@@ -2201,7 +2204,7 @@ namespace {
 #endif
 
 // chain: a later tile of a wide window (HcLaunch::chain); early_after: the next tile let in once this one waited
-static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = false, bool early_after = false) {
+static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = false, bool early_after = false, bool draft = false) {
     const DevInfo& d = dev_info();
     if (!d.ok || a.T < 1 || a.T > MAXT || !a.R || !a.R_out || !a.w_norm || !a.w_down || !a.w_up || !a.lo || !a.rs ||
         !a.mixed || !a.xn || (a.w_inject && !a.inject_out) || (a.apply && (!a.bo_prev || !a.inj_prev)) ||
@@ -2273,9 +2276,9 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     }
 #endif
 #if defined(HC_FUSED_VARIANT) && BASALT_CUDA_CC == 86 && HC_FUSED_N == 2048
-    if (L.reuse_norm && a.T >= 2 && !a.w_router && !a.pub_ctr && !a.c_parts && !g_dbg && !chain && !early_after) {
+    if (L.reuse_norm && (a.T >= 2 || draft || (a.T == 1 && d.major == 8)) && !a.w_router && !a.pub_ctr && !a.c_parts && !g_dbg && !chain && !early_after) {
         static const bool logged = [] {
-            basalt::log::info("basalt hc", "SM86 HC8: shared input, low-rank activation and FP16 pair in 2-8 row windows");
+            basalt::log::info("basalt hc", "SM86 HC8: shared input, low-rank activation and FP16 pair in 1-8 row windows");
             return true;
         }();
         (void) logged;
@@ -2364,6 +2367,11 @@ static void hc_fused_read_wide(const HcFusedArgs& a, void* stream) {
 void hc_fused_read_a3b(const HcFusedArgs& a, void* stream);
 #define HC_FUSED_DISPATCH 1
 #endif
+void mtp_hc_read(const HcFusedArgs& a, void* stream){
+    if(a.T==1 && a.n_embd==2048 && !a.w_router && !hc_fp8_mix_has(a.w_down))
+        hc_fused_read_tile(a,stream,false,false,true);
+    else hc_fused_read(a,stream);
+}
 void HC_FUSED_READ(const HcFusedArgs& a, void* stream) {
 #ifdef HC_FUSED_DISPATCH
     if (a.n_embd == 2048) {   // the 2048-wide shape: the pack's hc_fp8 rows read as NInfer's FP8 mix chain, else the 8-bit copies' read built at that width

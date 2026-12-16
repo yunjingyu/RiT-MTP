@@ -1,9 +1,16 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+extern "C" void single_group(const int* ids,int k,const unsigned char* base,long long bytes,unsigned long long* ptr,int* starts,int* counts,int* dst,int* slot,const float* x,unsigned char* blocks,float* scales,int n,void* stream);
+extern "C" void step_mm(unsigned,const void*,const void*,float*,int,int,int,void*);
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/mtp_head2.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 
+namespace basalt::kernels {void mtp_hc_read(const HcFusedArgs&,void*);}
 namespace basalt::core {
+static const bool coded = std::getenv("RM_Q4") != nullptr;
 
 using namespace mtp_detail;
 
@@ -39,18 +46,28 @@ basalt::kernels::HcFusedArgs hcf_args(const basalt::kernels::FusedGrArgs* fa, in
 
 // The hidden input branch: h2_ <- fc_hidden(rms(R) * w) per stream, T rows.
 void MtpDrafter::record_hidden(const float* R, int T, uint8_t* xq, cudaStream_t cs) {
+    const auto draft_weight = [&](const char* name) -> const void* {
+        for (const auto& t : tensors_) if (t.kind == "q8_0" && t.name == name)
+            return t.dev ? t.dev : (dense_ + t.off);
+        return nullptr;
+    };
     using namespace basalt::kernels;
     const int64_t N = g_->n_embd, HC = g_->hc;
     native_qsa_rms_norm_weighted(R, f32("pre_fc_norm_hidden.weight"), hn_, (int) (HC * N), T, EPS, cs);
     for (int c0 = 0; c0 < T * HC; c0 += 8) {
         const int nc = (int) std::min<int64_t>(8, T * HC - c0);
         native_quantize_q8_1(hn_ + (size_t) c0 * N, xq, (int) N, nc, cs);
-        native_mmvq(GGML_Q8_0, q8("fc_hidden.weight"), xq, h2_ + (size_t) c0 * N, (int) N, (int) N, nc, cs);
+        native_mmvq((coded?2u:GGML_Q8_0), draft_weight("fc_hidden.weight"), xq, h2_ + (size_t) c0 * N, (int) N, (int) N, nc, cs);
     }
 }
 
 // The layer for T rows.  full = false stops after the K/V append (the prompt only needs the cache).
 bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::string& err, bool reuse_row) {
+    const auto draft_weight = [&](const char* name) -> const void* {
+        for (const auto& t : tensors_) if (t.kind == "q8_0" && t.name == name)
+            return t.dev ? t.dev : (dense_ + t.off);
+        return nullptr;
+    };
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
@@ -111,7 +128,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             }
             native_qsa_rms_norm_weighted(emb_, f32("pre_fc_norm_embedding.weight"), en_, (int) N, T, EPS, ce);
             native_quantize_q8_1(en_, xqe, (int) N, T, ce);
-            native_mmvq(GGML_Q8_0, q8("fc_embedding.weight"), xqe, e2_, (int) N, (int) N, T, ce);
+            if(coded) step_mm(2u, draft_weight("fc_embedding.weight"), xqe, e2_, (int) N, (int) N, T, ce); else native_mmvq(GGML_Q8_0, draft_weight("fc_embedding.weight"), xqe, e2_, (int) N, (int) N, T, ce);
             pscope_off();
             if (!(have_pre_ && full)) record_hidden(Rin_, T, xq_, cs);
             if (par_) join(cs);
@@ -137,7 +154,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                     HcFusedArgs h = hcf_args(fa.data(), T, xn_, (int) g_->n_embd);
                     if (hc_fused_q8_rows_ok()) { h.xq = xq_; q8_done = true; }   // mixed's q8_1 rows from the read
                     h.next_early = pdl_ok && q8_done;   // the query projection's blocks start with the read
-                    hc_fused_read(h, cs);
+                    mtp_hc_read(h, cs);
                 } else if (T == 1)   // one row: the per-row read (its own rounding)
                     gr_read(R_, fa[0].w_norm, fa[0].w_down, fa[0].w_up, fa[0].w_inject, EPS, gs, ss.block.gr, mixed_, inj_,
                             cs);
@@ -152,8 +169,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             if (kv_side) fork(cs);
             const cudaStream_t ckv = kv_side ? cs2_ : cs;
             pscope(true);   // the K/V branch follows the fork
-            native_mmvq(GGML_Q8_0, q8("self_attn.k_proj.weight"), xq_, kcur_, (int) N, (int) (NKV * HD), T, ckv);
-            native_mmvq(GGML_Q8_0, q8("self_attn.v_proj.weight"), xq_, vcur_, (int) N, (int) (NKV * HD), T, ckv);
+            native_mmvq((coded?2u:GGML_Q8_0), draft_weight("self_attn.k_proj.weight"), xq_, kcur_, (int) N, (int) (NKV * HD), T, ckv);
+            native_mmvq((coded?2u:GGML_Q8_0), draft_weight("self_attn.v_proj.weight"), xq_, vcur_, (int) N, (int) (NKV * HD), T, ckv);
             if (kv_fused) {   // the rows' K norm + RoPE and appends in one launch
                 QsaDecKvPost kp;
                 kp.kcur = kcur_; kp.vcur = vcur_; kp.pos_k = pos; kp.pos_stride = (int) NH;
@@ -186,10 +203,10 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         }
         pscope(false);   // the query follows the hc read (or its quantize)
         if (T == 1)   // read once a step: streamed past the layer's other weights in L2
-            native_q8_0_mmvq_stream(q8("self_attn.q_proj.weight"), kv_open_ ? xqr_ : xq_, qfull_, (int) N,
+            if(coded) step_mm(2u,draft_weight("self_attn.q_proj.weight"),kv_open_?xqr_:xq_,qfull_,(int)N,(int)(NH*2*HD),1,cs); else native_q8_0_mmvq_stream(draft_weight("self_attn.q_proj.weight"), kv_open_ ? xqr_ : xq_, qfull_, (int) N,
                                     (int) (NH * 2 * HD), cs);
         else
-            native_mmvq(GGML_Q8_0, q8("self_attn.q_proj.weight"), xq_, qfull_, (int) N, (int) (NH * 2 * HD), T, cs);
+            if(coded) step_mm(2u, draft_weight("self_attn.q_proj.weight"), xq_, qfull_, (int) N, (int) (NH * 2 * HD), T, cs); else native_mmvq(GGML_Q8_0, draft_weight("self_attn.q_proj.weight"), xq_, qfull_, (int) N, (int) (NH * 2 * HD), T, cs);
         if (!st_.kv_rot && qsa_dec_fused_supported(s)) {
             QsaDecQPost qp;   // the query split, norm and RoPE in one launch
             qp.q_full = qfull_; qp.qcur = qcur_; qp.pos_q = pos; qp.q_norm = f32("self_attn.q_norm.weight"); qp.eps = EPS;
@@ -224,7 +241,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                                       (int) HD, cs);
         }
         if (!aq_done) native_quantize_q8_1(attn32_, xq_, (int) (NH * HD), T, cs);
-        native_mmvq(GGML_Q8_0, q8("self_attn.o_proj.weight"), xq_, bo_, (int) (NH * HD), (int) N, T, cs);
+        native_mmvq((coded?2u:GGML_Q8_0), draft_weight("self_attn.o_proj.weight"), xq_, bo_, (int) (NH * HD), (int) N, T, cs);
         // ---- the MLP hyper-connection (the attention write folded in)
         bool routed = false;   // the read ran the router too
         {
@@ -245,7 +262,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                     h.w_router = bf16("mlp.gate.weight"); h.logits = logits_; h.ids = ids_; h.weights = w_;
                     routed = true;
                 }
-                hc_fused_read(h, cs);
+                mtp_hc_read(h, cs);
             } else if (T == 1) {   // one row: the write, then the per-row read (its own rounding)
                 gr_write(R_, bo_, inj_, gs, R_, cs);
                 gr_read(R_, fa[0].w_norm, fa[0].w_down, fa[0].w_up, fa[0].w_inject, EPS, gs, ss.block.gr, mixed_, inj2_, cs);
@@ -265,15 +282,20 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             else   // the generic top-k kernel for any other expert and pick count, or unrenormalised weights
                 router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs, g.norm_topk);
         }
+        if(T==1 && K<=32 && N==2048 && native_router_supported(g.n_expert,K) && g.norm_topk){
+            single_group(ids_,(int)K,experts_,basalt::kernels::cpu::q2_blob_bytes(g.n_embd,g.n_ff),grp_ptr_,
+                         grp_start_,grp_counts_,hit_dst_,hit_slot_,mixed_,hit_xq_,hit_xs_,(int)N,cs);
+        } else {
         moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff), grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
         quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
+        }
         moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
                        hit_xs_, hit_scratch_, parts_, cs);
         NativeSharedWeights nsw;
-        nsw.gate_type = GGML_Q8_0; nsw.gate_data = q8("mlp.shared_expert.gate_proj.weight");
-        nsw.up_type = GGML_Q8_0; nsw.up_data = q8("mlp.shared_expert.up_proj.weight");
-        nsw.down_type = GGML_Q8_0; nsw.down_data = q8("mlp.shared_expert.down_proj.weight");
+        nsw.gate_type = (coded?2u:GGML_Q8_0); nsw.gate_data = draft_weight("mlp.shared_expert.gate_proj.weight");
+        nsw.up_type = (coded?2u:GGML_Q8_0); nsw.up_data = draft_weight("mlp.shared_expert.up_proj.weight");
+        nsw.down_type = (coded?2u:GGML_Q8_0); nsw.down_data = draft_weight("mlp.shared_expert.down_proj.weight");
         nsw.q8_1 = xq_;
         const SForm none{};
         const bool fold_write = par_ && dec_draft_hcf();   // the mixer read applies the write
@@ -318,7 +340,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             HcFusedArgs h = hcf_args(fa, 1, xn_, (int) g_->n_embd);
             if (!head2 && hc_fused_q8_rows_ok()) { h.xq = xq_; mixer_q8 = true; }
             h.next_early = head_pdl;   // the head's blocks start with the read
-            hc_fused_read(h, cs);
+            mtp_hc_read(h, cs);
             pscope_off();
         } else {
             for (int t = 0; t < T; ++t)
@@ -337,7 +359,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         if (head2) {
             const bool mapped = exp_flag("mtp_head2", 0) == 2;
             const int64_t rows = mapped ? (tier_ == 0 ? n_tier1_ : n_dvocab_) : n_vocab_;
-            kernels::q4_head2_pick(screen_, head_->weights(), head_->type(), sample_, rows,
+            kernels::q4_head2_pick(screen_, head_->i8()?head_->i8():head_->weights(), head_->type(), sample_, rows,
                                    screen_scr_, mapped ? dvocab_ : nullptr, out_ids_, probs_, cs,
                                    mapped ? n_dvocab_ : n_vocab_);
             return true;

@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // src/program/serve/session_engine.cpp - the shared server over a model's ModelSession: one token per window.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "session_engine.hpp"

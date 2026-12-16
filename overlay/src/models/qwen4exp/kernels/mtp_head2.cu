@@ -1,3 +1,16 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+#include <filesystem>
+#include <numeric>
+#include <chrono>
+#include "../rit/confidence.hpp"
+#include <cerrno>
+namespace profiler { void begin(); }
+#include <cub/block/block_radix_sort.cuh>
+#include <cub/block/block_reduce.cuh>
+#include <cstring>
+#include "pack.cuh"
 /* Adapted from PolyStrata engine/src/poly/qwen4.cu
 MIT License
 
@@ -73,35 +86,27 @@ __device__ __forceinline__ float h2_q6k(const uint8_t* __restrict__ b, int i) {
     return d * (float) sc[(l >> 4) + 2 * quad] * (float) (q - 32);
 }
 
-// value i (0 .. 2047) of a row of the head: Q6_K (8 blocks of 210 bytes), or Q8_0 (64 blocks of 34: an FP16 scale,
-// then 32 int8)
-__device__ __forceinline__ float h2_value(const uint8_t* __restrict__ row, int i, bool q8) {
-    if (q8) {
-        const uint8_t* b = row + (size_t) (i >> 5) * 34;
-        return __half2float(__ushort_as_half(*(const unsigned short*) b)) * (float) ((const int8_t*) (b + 2))[i & 31];
-    }
-    return h2_q6k(row + (size_t) (i >> 8) * 210, i & 255);
+// The native head stores one FP32 scale per INT8 row after the codes.
+__device__ __forceinline__ float h2_read(const uint8_t* head,int row,int k,bool i8){
+ if(i8)return float(((const int8_t*)head)[size_t(row)*2048+k])*
+                 ((const float*)(head+248320ull*2048))[row];
+ return h2_q6k(head+size_t(row)*1680+(k>>8)*210,k&255);
 }
-
-__device__ __forceinline__ size_t h2_row_bytes(bool q8) {
-    return q8 ? (size_t) (kH2In / 32) * 34 : (size_t) (kH2In / 256) * 210;
-}
-
 __device__ __forceinline__ int h2_level(float w, float s) { return min(3, max(0, (int) floorf(w / s + 2.0f))); }
 
 // a thread a 32-value group: the row's group to 2-bit codes and a scale of least squared error among a few, then
 // stretched so the copy's dot products keep the row's length
-__global__ void q4_head2_pack_kernel(const uint8_t* __restrict__ head, bool q8, int64_t n_rows, const int32_t* map,
+__global__ void q4_head2_pack_kernel(const uint8_t* __restrict__ head, bool i8, int64_t n_rows, const int32_t* map,
                                      uint8_t* __restrict__ codes, unsigned short* __restrict__ scales) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n_rows * kH2RowScales) return;
     const int64_t row = i / kH2RowScales;
     const int g = (int) (i % kH2RowScales);
-    const uint8_t* hrow = head + (size_t) (map ? map[row] : row) * h2_row_bytes(q8);
+    const int hrow=map?map[row]:int(row);
     float w[32];
     float amax = 1e-9f;
     for (int l = 0; l < 32; ++l) {
-        w[l] = h2_value(hrow, g * 32 + l, q8);
+        w[l] = h2_read(head,hrow,g*32+l,i8);
         amax = fmaxf(amax, fabsf(w[l]));
     }
     float best_s = amax / 1.5f, best_e = INFINITY;
@@ -141,10 +146,30 @@ __device__ __forceinline__ float h2_word(uint32_t c, const float* x) {
 
 // 8 warps of 32 rows: a row's copy score by the whole warp, lane j keeping row j's; then each block's best kH2Keep
 // and its rows' max and sum of exp(score - max)
-__global__ void __launch_bounds__(256) q4_head2_score_kernel(const uint4* __restrict__ codes, const uint32_t* __restrict__ sc2,
-                                                             const float* __restrict__ x, int64_t n_rows,
+#include "vocab.cuh"
+static bool armed=false,first_chain=true;
+extern "C" void rm_arm(){armed=true;}
+extern "C" void rm_after(int n){ if(armed)vi::drafted_count=n; }
+extern "C" void rm_confirm(const int* out,const int*,int keep,int width,bool own,int anchor){
+ if(!armed||!vi::state)return;
+ vi::feedback(out,keep,width,own,anchor,first_chain);first_chain=false;
+}
+extern "C" void rm_observe(int n,int keep,const int* out,const int* drafts){
+ if(armed&&vi::state)vi::observe(n,keep,out,drafts);
+}
+extern "C" void rm_finish(){
+ if(armed&&vi::state){vi::flush_online();vi::drafted_count=0;}
+}
+extern "C" void rm_reset(){
+ if(!armed||!vi::state)return;
+ rm_finish();vi::reset();first_chain=true;
+}
+extern "C" void rm_end(){rm_finish();armed=false;}
+__global__ void __launch_bounds__(256) vi_score(const uint4* __restrict__ codes, const uint32_t* __restrict__ sc2,
+                                                             const float* __restrict__ x, const vi::Index* r,
                                                              float* __restrict__ part_val, int32_t* __restrict__ part_idx,
-                                                             float2* __restrict__ part_ms) {
+                                                             float2* __restrict__ part_ms, const vi::State* st) {
+    if(blockIdx.x >= (st->active+4)*4)return;
     __shared__ float wv[8 * 2];
     __shared__ int wi[8 * 2];
     __shared__ float wm[8], ws[8];
@@ -155,16 +180,16 @@ __global__ void __launch_bounds__(256) q4_head2_score_kernel(const uint4* __rest
     float gs0 = 0.0f, gs1 = 0.0f;
 #pragma unroll
     for (int k = 0; k < 32; ++k) gs0 += xr[k], gs1 += xr[32 + k];
-    const int64_t row0 = (int64_t) blockIdx.x * kH2BlockRows + warp * 32;
+    const int64_t row0 = (int64_t) blockIdx.x * 64 + warp * 8;
     float my = -INFINITY;
     constexpr int U = 4;   // rows whose loads are out at once
-    for (int j0 = 0; j0 < 32; j0 += U) {
-        if (row0 + j0 >= n_rows) break;
+    for (int j0 = 0; j0 < 8; j0 += U) {
+        
         uint4 c[U];
         uint32_t s[U];
 #pragma unroll
         for (int u = 0; u < U; ++u) {
-            const int64_t row = min(row0 + j0 + u, n_rows - 1);   // (a row past the end: scored, not kept)
+            const int row = max(vi::lookup(st,r,row0+j0+u),0);   // (a row past the end: scored, not kept)
             c[u] = codes[(size_t) row * (kH2RowCodes / 16) + lane];
             s[u] = sc2[(size_t) row * (kH2RowScales / 2) + lane];
         }
@@ -176,10 +201,10 @@ __global__ void __launch_bounds__(256) q4_head2_score_kernel(const uint4* __rest
             const float a1 = h2_word(c[u].z, xr + 32) + h2_word(c[u].w, xr + 48);
             float d = s0 * (a0 - 1.5f * gs0) + s1 * (a1 - 1.5f * gs1);
             d = warp_sum(d);
-            if (lane == j0 + u && row0 + j0 + u < n_rows) my = d;
+            if (lane == j0 + u) my = d;
         }
     }
-    const int64_t mine = row0 + lane;
+    const int mine=lane<8?vi::lookup(st,r,row0+lane):-1; if(mine<0)my=-INFINITY;
     const float m = warp_max(my);
     const float e = my > -INFINITY ? __expf(my - m) : 0.0f;
     const float sum = warp_sum(e);
@@ -222,10 +247,11 @@ __global__ void __launch_bounds__(256) q4_head2_score_kernel(const uint4* __rest
 __global__ void __launch_bounds__(256) q4_head2_final_kernel(const float* __restrict__ part_val,
                                                              const int32_t* __restrict__ part_idx,
                                                              const float2* __restrict__ part_ms, int n_parts,
-                                                             const uint8_t* __restrict__ head, bool q8,
+                                                             const uint8_t* __restrict__ head, bool i8,
                                                              const float* __restrict__ x,
                                                              const int32_t* __restrict__ row_tokens,
-                                                             int32_t* __restrict__ token, float* __restrict__ prob) {
+                                                             int32_t* __restrict__ token, float* __restrict__ prob, const vi::State* st,vi::Window* batch) {
+    if(st)n_parts=4*(st->active+4);
     __shared__ float xs[kH2In];
     __shared__ float red[8];
     __shared__ float cv[kH2Cand], ev[kH2Cand];
@@ -279,9 +305,9 @@ __global__ void __launch_bounds__(256) q4_head2_final_kernel(const float* __rest
     const int nc = min(n_c, kH2Cand);
     // exact scores
     for (int c = warp; c < nc; c += 8) {
-        const uint8_t* row = head + (size_t) (row_tokens ? row_tokens[ci[c]] : ci[c]) * h2_row_bytes(q8);
+        const int row=row_tokens?row_tokens[ci[c]]:ci[c];
         float a = 0.0f;
-        for (int i = lane; i < kH2In; i += 32) a = fmaf(h2_value(row, i, q8), xs[i], a);
+        for (int i = lane; i < kH2In; i += 32) a = fmaf(h2_read(head,row,i,i8), xs[i], a);
         a = warp_sum(a);
         if (lane == 0) ev[c] = a;
     }
@@ -300,7 +326,10 @@ __global__ void __launch_bounds__(256) q4_head2_final_kernel(const float* __rest
             const float top = __expf(ev[b] - Mx);
             *token = row_tokens ? row_tokens[ci[b]] : ci[b];   // (rising tokens: the lower row is the lower token)
             *prob = top / fmaxf(Z, top);
+            if(st)*prob=basalt::cost_fit::adjust(*prob,st->active);
         }
+        const int depth=(st->pos-1-st->start)&255;
+        if(depth<8)batch->token[depth]=*token;
     }
 }
 
@@ -313,32 +342,74 @@ size_t q4_head2_scratch_bytes(int64_t n_rows) {
     return nb * kH2Keep * (sizeof(float) + sizeof(int32_t)) + nb * sizeof(float2) + 64;
 }
 
-bool q4_head2_type_supported(uint32_t type) { return type == 14u /* Q6_K */ || type == 8u /* Q8_0 */; }
+bool q4_head2_type_supported(uint32_t type) { return type == 14u /* Q6_K */ || type == uint32_t(-1) /* head_i8 */; }
+
 
 void q4_head2_pack(const void* head, uint32_t type, int n_in, int64_t n_rows, void* copy, void* stream, const int32_t* map) {
     if (n_in != kH2In) throw std::logic_error("q4_head2_pack: rows of 2,048");
-    if (!q4_head2_type_supported(type)) throw std::logic_error("q4_head2_pack: a Q6_K or Q8_0 head");
+    if (!q4_head2_type_supported(type)) throw std::logic_error("q4_head2_pack: a Q6_K or INT8 head");
     uint8_t* codes = (uint8_t*) copy;
     unsigned short* scales = (unsigned short*) (codes + (size_t) n_rows * kH2RowCodes);  // FP16 bits
     const int64_t n = n_rows * kH2RowScales;
-    q4_head2_pack_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>((const uint8_t*) head, type == 8u, n_rows, map,
+    q4_head2_pack_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>((const uint8_t*) head, type == uint32_t(-1), n_rows, map,
                                                                                  codes, scales);
     if (auto e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("q4_head2_pack: ") + cudaGetErrorString(e));
+    vi::init(head,int(type),n_rows,map);
 }
 
 void q4_head2_pick(const void* copy, const void* head, uint32_t type, const float* x, int64_t n_rows, void* scratch,
                    const int32_t* row_tokens, int32_t* token, float* prob, void* stream, int64_t packed_rows) {
     if (packed_rows && packed_rows < n_rows) throw std::logic_error("q4_head2_pick: invalid tier");
-    const int nb = (int) ((n_rows + kH2BlockRows - 1) / kH2BlockRows);
-    const uint8_t* codes = (const uint8_t*) copy;
-    const uint32_t* sc2 = (const uint32_t*) (codes + (size_t) (packed_rows ? packed_rows : n_rows) * kH2RowCodes);
-    float2* part_ms = (float2*) scratch;
-    float* part_val = (float*) (part_ms + nb);
-    int32_t* part_idx = (int32_t*) (part_val + (size_t) nb * kH2Keep);
-    q4_head2_score_kernel<<<nb, 256, 0, static_cast<cudaStream_t>(stream)>>>((const uint4*) codes, sc2, x, n_rows, part_val, part_idx, part_ms);
-    if (auto e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("q4_head2_score: ") + cudaGetErrorString(e));
-    q4_head2_final_kernel<<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(part_val, part_idx, part_ms, nb, (const uint8_t*) head, type == 8u,
-                                                     x, row_tokens, token, prob);
-    if (auto e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("q4_head2_final: ") + cudaGetErrorString(e));
+    if(vi::state){
+        constexpr int cap=(vi::W+4)*4;
+        cudaStream_t s=(cudaStream_t)stream;
+        auto ms=(float2*)scratch;
+        auto pv=(float*)(ms+cap);auto pi=(int*)(pv+4*cap);
+        auto sc=(const uint32_t*)((const uint8_t*)copy+vi::V*kH2RowCodes);
+        vi::query<<<vi::G+vi::H+2,256,0,s>>>(x,vi::index_,vi::state,vi::device);
+        vi::select_start<<<1,256,0,s>>>(x,vi::state,vi::device,vi::window_gpu);
+        vi_score<<<cap,256,0,s>>>((const uint4*)copy,sc,x,vi::index_,pv,pi,ms,vi::state);
+        q4_head2_final_kernel<<<1,256,0,s>>>(pv,pi,ms,cap,(const uint8_t*)head,type==uint32_t(-1),x,nullptr,token,prob,vi::state,vi::window_gpu);
+        vi::check(cudaGetLastError());
+        return;
+    }
+    throw std::logic_error("RiT index was not initialized");
 }
 }  // namespace basalt::kernels
+
+#include "step.cuh"
+
+__global__ void single_group_q8_kernel(const float* __restrict__ x, uint8_t* __restrict__ blocks,
+                                                 float* __restrict__ scales, long long n_blocks,const int* ids,int k,const unsigned char* base,long long bytes,unsigned long long* ptr,int* starts,int* counts,int* dst,int* slot) {
+    const int i = blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<k){
+        ptr[i]=(unsigned long long)(base+(size_t)ids[i]*bytes);
+        starts[i]=i;dst[i]=i;slot[i]=0;
+    } else if(i==k) { starts[k]=counts[0]=counts[1]=k; }
+
+    const long long b = ((long long) blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int lane = threadIdx.x & 31;
+    if (b >= n_blocks) return;
+    const float xv = x[b * 32 + lane];
+    float amax = fabsf(xv);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float s = amax > 0.f ? amax / 127.f : 0.f;
+    const float inv = s > 0.f ? 1.f / s : 0.f;
+    uint8_t* out = blocks + b * 34;
+    if (lane == 0) {
+        scales[b] = s;
+        const uint16_t d16bits = __half_as_ushort(__float2half_rn(s));
+        out[0] = (uint8_t) (d16bits & 0xFF);
+        out[1] = (uint8_t) (d16bits >> 8);
+    }
+    const float t = xv * inv;
+    const float r = t + (t >= 0.f ? 0.5f : -0.5f);
+    int v = (int) r;
+    v = v < -127 ? -127 : (v > 127 ? 127 : v);
+    out[2 + lane] = (uint8_t) (int8_t) v;
+}
+extern "C" void single_group(const int* ids,int k,const unsigned char* base,long long bytes,unsigned long long* ptr,int* starts,int* counts,int* dst,int* slot,const float* x,unsigned char* blocks,float* scales,int n,void* stream){
+ single_group_q8_kernel<<<(n+255)/256,256,0,(cudaStream_t)stream>>>(x,blocks,scales,n/32,ids,k,base,bytes,ptr,starts,counts,dst,slot);
+ basalt::kernels::rm_ck(cudaGetLastError());
+}

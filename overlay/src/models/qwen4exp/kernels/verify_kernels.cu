@@ -1,3 +1,7 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+#include "../rit/chain_policy.hpp"
 // src/models/qwen4exp/kernels/verify_kernels.cu - see include/basalt/models/qwen4exp/kernels/verify_kernels.hpp.
 //
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
@@ -886,7 +890,7 @@ namespace {
 // order, as the host's (draft_keep with the threshold at th_bits[0], or the DraftRule that follows it when on).
 __device__ bool mtp_chain_keep(const float* hist, float p, int j, const int32_t* th_bits) {
     const basalt::core::DraftRule* r = (const basalt::core::DraftRule*) (th_bits + 1);
-    if (r->on < 0.0f) return basalt::core::draft_predict_next(hist, p, j, __int_as_float(*th_bits), *r);
+    if (r->on < 0.0f) return basalt::core::chain_compute(hist, p, j, __int_as_float(*th_bits), *r);
     if (r->on > 0.5f) {
         if (j >= basalt::core::kDraftRuleMax) return false;
         float pr[basalt::core::kDraftRuleMax];
@@ -978,12 +982,14 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
     const int32_t tok = ids[row];
     const float p = probs[row];
     *tok_dst = tok;
+    // probs_ has max_t_ + 4 entries. Longer chains use the mapped log.
+    if(j<4 && hist!=out_p) const_cast<float*>(hist)[j]=p;
     ((volatile float*) out_p)[j] = p;
     __threadfence_system();
     ((volatile int32_t*) out)[j] = tok;
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
     if (n <= 0) return;
-    const bool keep = mtp_chain_keep(hist, p, j, th_bits);
+    const bool keep = mtp_chain_keep(j<=4?hist:out_p, p, j, th_bits);
     cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
     for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
 #endif

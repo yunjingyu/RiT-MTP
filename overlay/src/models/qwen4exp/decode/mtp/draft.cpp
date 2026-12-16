@@ -1,3 +1,7 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
+#include "../../rit/chain_policy.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/core/spin_wait.hpp"
@@ -130,11 +134,12 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
             n = 1;
             const float host_th = host_th_ >= 0.0f ? host_th_ : cum_th;
             const auto keep = [&](const float* q, int j) {
+                if(rule_.on==-2.f)return chain_submit(q,j,host_th,rule_);
                 return rule_.on > 0.5f ? draft_rule_keep(q, j, rule_) : draft_keep(DraftCumTable::Mtp, q, j, host_th);
             };
             chain_steps_ = max_steps;
             auto next = [&](int j) {
-                return rule_.on < 0.0f ? draft_predict_next(pr, pr[j], j, host_th, rule_) : keep(pr, j);
+                return rule_.on < 0.0f ? chain_compute(pr, pr[j], j, host_th, rule_) : keep(pr, j);
             };
             for (int j = 1; j < max_steps && next(j - 1); ++j) {
                 if (!cond) {   // the conditional graph runs step j on the device by the same comparison

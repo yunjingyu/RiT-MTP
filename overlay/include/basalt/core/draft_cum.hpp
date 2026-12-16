@@ -1,3 +1,6 @@
+// RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
+// https://github.com/yunjingyu/RiT-MTP
+// SPDX-License-Identifier: MIT
 // include/basalt/core/draft_cum.hpp - the cumulative draft-length rule.
 //
 // The MTP chain keeps draft j while the estimated chance that drafts 0..j are ALL accepted stays at or above the
