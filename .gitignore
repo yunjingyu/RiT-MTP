@@ -1,0 +1,14 @@
+*.bin
+*.learn
+*.idx
+*.next
+*.exe
+*.obj
+*.basalt
+*.log
+*.gguf
+*.npz
+__pycache__/
+.env
+build/
+profiles/
