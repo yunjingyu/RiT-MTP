@@ -3,6 +3,7 @@
 // Built with --use_fast_math like native_mmvq.cu, whose Q6_K x q8_1 dot this repeats.
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/head_proxy.cuh"
 #include "smem_opt_in.cuh"
@@ -65,7 +66,8 @@ __device__ __forceinline__ W6 q6_load(const Q6KBlock* __restrict__ b, int iqs) {
     return r;
 }
 // a column in shared memory: per q8_1 block b and position p (0..7), {q[p], the block's scale as float}
-__device__ __forceinline__ float q6_apply(const W6& r, const int2* __restrict__ x, int kby, int iqs) {
+template<bool Exact = false>
+__device__ __forceinline__ float q6_apply(const W6& r, const int2* __restrict__ x, int kby, int iqs, float carry = 0.f) {
     const int bo = 4 * (iqs / 16) + (iqs % 16) / 8;
     float sumf = 0.0f;
 #pragma unroll
@@ -75,8 +77,10 @@ __device__ __forceinline__ float q6_apply(const W6& r, const int2* __restrict__ 
         const int vil = (r.vl >> (4 * i)) & 0x0f0f0f0f;
         const int vih = ((r.vh >> (4 * i)) << 4) & 0x30303030;
         const int vi = __vsubss4(vil | vih, 0x20202020);
-        sumf += __int_as_float(e.y) * (DP4A(vi, e.x, 0) * sc);
+        if constexpr (Exact) sumf = __fmaf_rn(__int_as_float(e.y), float(DP4A(vi, e.x, 0) * sc), sumf);
+        else sumf += __int_as_float(e.y) * (DP4A(vi, e.x, 0) * sc);
     }
+    if constexpr (Exact) return __fmaf_rn(r.d, sumf, carry);
     return r.d * sumf;
 }
 
@@ -365,9 +369,53 @@ __global__ void __launch_bounds__(512) q6k_proxy_final_kernel(const Q6KBlock* __
     px::pick<true, true>(f, n, n_tiles, map, part, out_id, out_prob);
 }
 
+// Eight Q6_K blocks per R8 row. Stage the Q8_1 activation fragments once per CTA.
+// One warp performs both blocks for each of the original four warps, in their original order.
+// Keep only one pair live instead of all eight blocks times all columns.
+template<int NC>
+__global__ void __launch_bounds__(256) q6k_window_kernel(const Q6KBlock* __restrict__ w, const Q81Block* __restrict__ x,
+                                                          float* __restrict__ y, int rows) {
+    __shared__ int2 xs[NC * 64 * 8];
+    pdl_wait();
+    const int lane = threadIdx.x & 31;
+    for (int i = threadIdx.x; i < NC * 64 * 8; i += 256) {
+        const Q81Block& b = x[i >> 3];
+        xs[i] = make_int2(reinterpret_cast<const int*>(b.qs)[i & 7], __float_as_int(__low2float(b.ds)));
+    }
+    __syncthreads();
+    for (int row = blockIdx.x * 8 + (threadIdx.x >> 5); row < rows; row += gridDim.x * 8) {
+        const Q6KBlock* wr = w + size_t(row) * 8;
+        float total[NC] = {};
+#pragma unroll
+        for (int v = 0; v < 4; ++v) {
+            const W6 lo = q6_load(wr + v, lane), hi = q6_load(wr + v + 4, lane);
+#pragma unroll
+            for (int col = 0; col < NC; ++col) {
+                const int2* a = xs + col * 512;
+                const float first = q6_apply<true>(lo, a, v * 8, lane);
+                const float pair = q6_apply<true>(hi, a, (v + 4) * 8, lane, first);
+                total[col] = __fadd_rn(total[col], pair);
+            }
+        }
+#pragma unroll
+        for (int col = 0; col < NC; ++col) {
+            const float t = warp_sum(total[col]);
+            if (!lane) y[size_t(col) * rows + row] = t;
+        }
+    }
+}
+template<int NC>
+void launch_window(const void* w, const void* x, float* y, int rows, cudaStream_t s) {
+    launch_pdl(q6k_window_kernel<NC>, dim3((rows + 63) / 64), dim3(256), 0, s,
+               (const Q6KBlock*)w, (const Q81Block*)x, y, rows);
+}
+
 }  // namespace
 
-bool q6k_head_supported(int n_in, int ncols) { return n_in == BPR * QK && ncols >= 1 && ncols <= 8; }
+bool q6k_head_supported(int n_in, int ncols) {
+    return (n_in == BPR * QK && ncols >= 1 && ncols <= 8) ||
+           (n_in == 2048 && ncols >= 2 && ncols <= 8 && basalt::core::exp_flag("q6_window", 0));
+}
 
 size_t q6k_head_top1_scratch_bytes() { return 4096 * 3 * sizeof(float) + 256; }
 
@@ -407,7 +455,17 @@ void q6k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, 
         std::exit(1);
     }
     const auto s = (cudaStream_t) stream;
-    switch (ncols) {
+    if (n_in == 2048) {
+        switch (ncols) {
+            case 2: launch_window<2>(weights, x_q8_1, y, n_out, s); break;
+            case 3: launch_window<3>(weights, x_q8_1, y, n_out, s); break;
+            case 4: launch_window<4>(weights, x_q8_1, y, n_out, s); break;
+            case 5: launch_window<5>(weights, x_q8_1, y, n_out, s); break;
+            case 6: launch_window<6>(weights, x_q8_1, y, n_out, s); break;
+            case 7: launch_window<7>(weights, x_q8_1, y, n_out, s); break;
+            case 8: launch_window<8>(weights, x_q8_1, y, n_out, s); break;
+        }
+    } else switch (ncols) {
         case 1: launch_nc<1>(weights, x_q8_1, y, n_out, s); break;
         case 2: launch_nc<2>(weights, x_q8_1, y, n_out, s); break;
         case 3: launch_nc<3>(weights, x_q8_1, y, n_out, s); break;

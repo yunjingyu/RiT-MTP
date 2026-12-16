@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/core/diag.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -68,6 +69,8 @@ bool Verifier::WindowRecorder::post(int64_t step) {
         ex.type = tty;
         const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K};
         uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
+        if (basalt::core::exp_flag("nv_window", 0) &&
+            basalt::kernels::moe::nv_window_tiles(ex, tp, v_.mixed_, n, v_.xh16_, h16, dst_buf, cs)) return;
         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
     };

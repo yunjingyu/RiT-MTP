@@ -335,8 +335,11 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         if (capture_h_ && draft_h_ != nullptr)   // the draft row's pre-head hidden: the block drafter's T1 conditioner input
             cudaMemcpyAsync(draft_h_, sample_, (size_t) g_->n_embd * 4, cudaMemcpyDeviceToDevice, cs);
         if (head2) {
-            kernels::q4_head2_pick(screen_, head_->weights(), head_->type(), sample_, n_vocab_,
-                                   screen_scr_, nullptr, out_ids_, probs_, cs);
+            const bool mapped = exp_flag("mtp_head2", 0) == 2;
+            const int64_t rows = mapped ? (tier_ == 0 ? n_tier1_ : n_dvocab_) : n_vocab_;
+            kernels::q4_head2_pick(screen_, head_->weights(), head_->type(), sample_, rows,
+                                   screen_scr_, mapped ? dvocab_ : nullptr, out_ids_, probs_, cs,
+                                   mapped ? n_dvocab_ : n_vocab_);
             return true;
         }
         if (!mixer_q8) native_quantize_q8_1(sample_, xq_, (int) N, T, cs);

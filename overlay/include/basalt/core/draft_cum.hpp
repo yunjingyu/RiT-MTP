@@ -107,7 +107,7 @@ struct DraftRule {
     // Per-depth (4+ pooled) by six confidence bins, for the prior round's outcome.
     // A zero entry is the identity so disabled profiles preserve the original rule.
     float correction[4][6] = {};
-    float on = 0.0f;                     ///< > 0.5: this rule; else the cumulative threshold
+    float on = 0.0f;                     ///< positive: cost rule, zero: cumulative, negative: predictive chain
     float cost[kDraftRuleMax + 2] = {};  ///< round ms by window rows (index 0: a round that made no drafts)
     float hist[kDraftRuleMax] = {};      ///< measured survival by depth
 };
@@ -126,6 +126,27 @@ DRAFT_CUM_HD inline int draft_bin(float p) {
 DRAFT_CUM_HD inline float draft_calibrated(const DraftRule& r, int i, float p) {
     const float factor = r.correction[i < 3 ? i : 3][draft_bin(p)];
     return draft_rule_chance(r.hist[i], factor > 0.0f ? p * factor : p);
+}
+
+/// Negative on keeps the cumulative verifier policy, but prices the *next* graph node before launching it.
+/// Same order on CPU and GPU. The host polls only steps that the conditional graph will produce.
+DRAFT_CUM_HD inline bool draft_predict_next(const volatile float* hist, float p, int j, float th, const DraftRule& r) {
+    if (j < 0 || j + 1 >= kDraftRuleMax) return false;
+    float c = 1.0f, e = 1.0f;
+    for (int i = 0; i <= j; ++i) {
+        c *= draft_cum_acc(DraftCumTable::Mtp, i == j ? p : hist[i]);
+        e += c;
+    }
+    if (c * 0.96f < th) return false;  // even the best bin cannot make the next row useful
+    // Keep the graph and the polling host bitwise aligned, including near the cutoff.
+    // Fast device log/exp and host libm need not agree on the final bit.
+    const float factor = r.correction[j + 1 < 3 ? j + 1 : 3][draft_bin(p)];
+    const float adjusted = factor > 0.0f ? p * factor : p;
+    const float next = adjusted < 1.0f ? adjusted : 1.0f;
+    // The last confidence predicts the next step only weakly. Blend it with accepted/tested by depth.
+    const float prob = 0.5f * (next + r.hist[j + 1]);
+    const float delta = r.cost[j + 3] - r.cost[j + 2];
+    return c * prob * r.cost[j + 2] >= e * delta;
 }
 
 /// Whether draft j stays: probs[0..j] are the drafts' own probabilities.

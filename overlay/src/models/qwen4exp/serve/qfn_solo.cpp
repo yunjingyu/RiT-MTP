@@ -280,6 +280,7 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
             if (mtp.kept_end(ms_id) != solo_pos_) mtp.drop_rows(ms_id);
             else if (!mtp.flush(ms_id, e)) return {Status::Error, e};
         }
+        if (basalt::core::exp_flag("mtp_predict", 0)) solo_rule_now_.on = -1.0f;
         mtp.set_rule(&solo_rule_now_);
     }
     if (const int32_t* top = ver.top_ids()) mtp.note_candidates(top, (a + 1) * basalt::core::Verifier::kTopIds);

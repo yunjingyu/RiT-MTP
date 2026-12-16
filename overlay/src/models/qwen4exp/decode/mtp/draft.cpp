@@ -133,7 +133,10 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                 return rule_.on > 0.5f ? draft_rule_keep(q, j, rule_) : draft_keep(DraftCumTable::Mtp, q, j, host_th);
             };
             chain_steps_ = max_steps;
-            for (int j = 1; j < max_steps && keep(pr, j - 1); ++j) {
+            auto next = [&](int j) {
+                return rule_.on < 0.0f ? draft_predict_next(pr, pr[j], j, host_th, rule_) : keep(pr, j);
+            };
+            for (int j = 1; j < max_steps && next(j - 1); ++j) {
                 if (!cond) {   // the conditional graph runs step j on the device by the same comparison
                     if (cudaGraphLaunch(step_exec_[tier_][j], cs_) != cudaSuccess) {
                         cs_busy_ = true;

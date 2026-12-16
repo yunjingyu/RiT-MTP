@@ -178,9 +178,9 @@ void gate_up_one(const Experts& e, const TilePlan& p, const void* xh, uint16_t* 
                plan_of(p), layout_of(e), xh, h);
 }
 #else
-template<class C>
+template<class C, bool Direct = false>
 void nv_gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uint16_t* h, cudaStream_t s) {
-    auto* kern = xt::gate_up_kernel<xt::kNvfp4, kHidden, C>;
+    auto* kern = xt::gate_up_kernel<xt::kNvfp4, kHidden, C, Direct>;
     set_smem<C>((const void*) kern);
     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (2 * kFf / C::ROWS);
     launch_pdl(kern, dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), xh, h);
@@ -243,9 +243,9 @@ void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, 
                layout_of(e), h, y);
 }
 #else
-template<class C>
+template<class C, bool Direct = false>
 void nv_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
-    auto* kern = xt::down_kernel<xt::kNvfp4, kFf, C, NoFinish>;
+    auto* kern = xt::down_kernel<xt::kNvfp4, kFf, C, NoFinish, Direct>;
     set_smem<C>((const void*) kern);
     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
     launch_pdl(kern, dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), h, y, NoFinish{},
@@ -253,6 +253,28 @@ void nv_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* 
 }
 #endif
 }  // namespace
+
+bool nv_window_tiles(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh,
+                     uint16_t* h, float* y, void* stream) {
+#if BASALT_CUDA_CC < 90
+    if (e.type != xt::kNvfp4 || rows < 1 || rows > 8 || p.pairs <= 0 || p.pairs >= kMxMid) return false;
+    check_shape(e, p, "moe nv_window_tiles");
+    const cudaStream_t s = (cudaStream_t)stream;
+    const int words = rows * kHidden / 2;
+    launch_pdl(rows_kernel, dim3((unsigned)((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
+    if (p.pairs < kMxNarrow) {
+        nv_gate_up_one<NvNarrow<kHidden>, true>(e, p, xh, h, s);
+        nv_down_one<NvNarrow<kFf>, true>(e, p, h, y, s);
+    } else {
+        nv_gate_up_one<NvSmall<kHidden>, true>(e, p, xh, h, s);
+        nv_down_one<NvSmall<kFf>, true>(e, p, h, y, s);
+    }
+    check("moe nv_window_tiles");
+    return true;
+#else
+    return false;
+#endif
+}
 
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream) {
     if (p.pairs <= 0) return;

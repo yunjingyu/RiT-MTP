@@ -886,6 +886,7 @@ namespace {
 // order, as the host's (draft_keep with the threshold at th_bits[0], or the DraftRule that follows it when on).
 __device__ bool mtp_chain_keep(const float* hist, float p, int j, const int32_t* th_bits) {
     const basalt::core::DraftRule* r = (const basalt::core::DraftRule*) (th_bits + 1);
+    if (r->on < 0.0f) return basalt::core::draft_predict_next(hist, p, j, __int_as_float(*th_bits), *r);
     if (r->on > 0.5f) {
         if (j >= basalt::core::kDraftRuleMax) return false;
         float pr[basalt::core::kDraftRuleMax];

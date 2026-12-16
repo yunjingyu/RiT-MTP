@@ -274,6 +274,14 @@ int QfnEngine::serve() {
     }
     // Arm only after graph warm-up so synthetic rows never enter the persistent profile.
     learn_on_ = basalt::core::exp_flag("mtp_learn", 0) != 0;
+    if (basalt::core::exp_flag("mtp_predict", 0)) {
+        if (!mtp_on || df_on || dm_on || !stages.empty() || o.batch > 1) {
+            basalt::log::error("basalt mtp", "mtp_predict needs a single MTP session");
+            return 1;
+        }
+        solo_rule_on_ = true;
+        basalt::log::info("basalt mtp", "predict next draft from cumulative confidence, depth and measured costs");
+    }
     if (learn_on_) {
         if (!mtp_on || df_on || dm_on || !stages.empty() || o.batch > 1) {
             basalt::log::error("basalt mtp", "mtp_learn needs a single MTP session");
@@ -282,7 +290,7 @@ int QfnEngine::serve() {
         solo_rule_on_ = true;
         solo_skip_on_ = basalt::core::exp_flag("mtp_skip", 0) != 0;
         solo_rule_.use_top1 = basalt::core::exp_flag("mtp_top1", 0) != 0;
-        if (!learning_.open(o.model, S_mtp, basalt::core::exp_flag("mtp_head2", 0) != 0,
+        if (!learning_.open(o.model, S_mtp, basalt::core::exp_flag("mtp_head2", 0) + 4 * basalt::core::exp_flag("mtp_predict", 0),
                             xcache.slots(), o.max_context, o.kv)) return 1;
     }
     loan_return_ready_ = true;

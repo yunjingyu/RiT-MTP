@@ -3,6 +3,7 @@
 // including two close rows outside the normal short draft vocabulary.
 #include "basalt/models/qwen4exp/kernels/mtp_head2.hpp"
 #include <cuda_runtime.h>
+#include <utility>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -61,6 +62,23 @@ static int check(int type, int rows) {
     float prob;
     GPU(cudaMemcpy(&token, pick, sizeof(token), cudaMemcpyDeviceToHost));
     GPU(cudaMemcpy(&prob, p, sizeof(prob), cudaMemcpyDeviceToHost));
+    if (rows == 515 && type == 14) {
+        std::vector<int32_t> map(rows);
+        for (int r = 0; r < rows; ++r) map[r] = r;
+        std::swap(map[0], map[rows - 2]);
+        int32_t* dm;
+        GPU(cudaMalloc(&dm, rows * sizeof(int32_t)));
+        GPU(cudaMemcpy(dm, map.data(), rows * sizeof(int32_t), cudaMemcpyHostToDevice));
+        q4_head2_pack(w, type, 2048, rows, proxy, nullptr, dm);
+        for (int n : {rows - 1, rows}) {
+            q4_head2_pick(proxy, w, type, input, n, scratch, dm, pick, p, nullptr, rows);
+            int32_t got;
+            GPU(cudaMemcpy(&got, pick, sizeof(got), cudaMemcpyDeviceToHost));
+            std::printf("mapped tier %d / %d got %d expected %d\n", n, rows, got, n - 1);
+            if (got != n - 1) return 1;
+        }
+        GPU(cudaFree(dm));
+    }
     GPU(cudaFree(w)); GPU(cudaFree(proxy)); GPU(cudaFree(scratch));
     GPU(cudaFree(input)); GPU(cudaFree(p)); GPU(cudaFree(pick));
     const auto ref = std::exp(best)/z, err = std::abs(prob - ref);

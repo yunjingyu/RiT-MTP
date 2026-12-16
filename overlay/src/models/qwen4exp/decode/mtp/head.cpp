@@ -38,7 +38,12 @@ static uint64_t q4_row_bytes(int64_t n_in) { return (uint64_t) (n_in / 32) * 18;
 
 uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int head_type, int64_t n_vocab) const {
     uint64_t bytes = head_logits_ ? 0 : (uint64_t) max_t_ * (uint64_t) n_vocab * sizeof(float);
-    if (exp_flag("mtp_head2", 0) != 0)
+    if (exp_flag("mtp_head2", 0) == 2) {
+        if (screen_ || draft_vocab_.empty() || !draft_vocab_.exists()) return bytes;
+        const int64_t rows = draft_vocab_.size() / 4;
+        return bytes + 4 * rows + kernels::q4_head2_bytes(rows) + kernels::q4_head2_scratch_bytes(rows);
+    }
+    if (exp_flag("mtp_head2", 0) == 1)
         return bytes + kernels::q4_head2_bytes(n_vocab) + kernels::q4_head2_scratch_bytes(n_vocab);
     const bool q4 = head_type == GGML_Q8_0 && q4_mode() > 0;
     if (q4 && q4_mode() == 2) return q4_ ? bytes : bytes + (uint64_t) n_vocab * q4_row_bytes(g_->n_embd);
@@ -120,7 +125,15 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         err = "mtp: the draft logits do not fit";
         return false;
     }
-    if (exp_flag("mtp_head2", 0) != 0) {
+    const int screen_mode = exp_flag("mtp_head2", 0);
+    if (screen_mode < 0 || screen_mode > 2 ||
+        (screen_mode == 2 && (g_->n_embd != 2048 || head->type() != 14u || !head->weights() ||
+         head->planes() || q4_mode() || exp_flag("spec_log", 0) || draft_ctx_rows(head->type()) ||
+         !draft_rows_mapped(head->type(), g_->n_embd)))) {
+        err = "mtp_head2=2 needs a mapped 2048-wide Q6_K head without context rows or spec_log";
+        return false;
+    }
+    if (screen_mode == 1) {
         if (g_->n_embd != 2048 || !kernels::q4_head2_type_supported(head->type()) ||
             !head->weights() || head->planes() || q4_mode() || exp_flag("spec_log", 0)) {
             err = "mtp_head2 needs 2048-wide plain Q6_K or Q8_0, without mtp_q4head or spec_log";
@@ -273,6 +286,21 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                                      "added token", (long long) n_base, (long long) (n_raw - n_base));
             }
         }
+    }
+    if (screen_mode == 2 && !screen_) {
+        if (!dvocab_ || n_tier1_ <= 0 || n_dvocab_ < n_tier1_) {
+            err = "mtp_head2=2 missing draft vocabulary"; return false;
+        }
+        const size_t nb = kernels::q4_head2_bytes(n_dvocab_), sb = kernels::q4_head2_scratch_bytes(n_dvocab_);
+        if (cudaMalloc(&screen_, nb) != cudaSuccess || cudaMalloc(&screen_scr_, sb) != cudaSuccess) {
+            err = "mtp_head2: mapped screen and scratch do not fit"; return false;
+        }
+        try { kernels::q4_head2_pack(head->weights(), head->type(), 2048, n_dvocab_, screen_, nullptr, dvocab_); }
+        catch (const std::exception& ex) { err = ex.what(); return false; }
+        if (cudaDeviceSynchronize() != cudaSuccess) { err = "mtp_head2: mapped packing failed"; return false; }
+        vram_ += nb + sb;
+        basalt::log::info("basalt mtp", "head2 mapped: %lld / %lld rows, %.2f MiB, exact Q6_K shortlist",
+                          (long long)n_tier1_, (long long)n_dvocab_, (nb + sb) / 1048576.0);
     }
     if (diag_ == nullptr && exp_flag("spec_log", 0) != 0) {
         diag_stride_ = dvocab_ != nullptr ? n_dvocab_ : n_vocab_;

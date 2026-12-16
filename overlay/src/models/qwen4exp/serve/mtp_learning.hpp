@@ -17,7 +17,7 @@ class MtpLearning {
     uint64_t total() const;
     bool load();
 public:
-    bool open(const std::string& model, int window, bool head2, int64_t slots, int64_t context, const std::string& kv);
+    bool open(const std::string& model, int window, int head2, int64_t slots, int64_t context, const std::string& kv);
     void observe(const float* confidence, int drafted, int accepted);
     void observe_ms(int rows, double ms);
     void fill(core::DraftRule& r, const core::DraftRuleAdapt& short_term) const;

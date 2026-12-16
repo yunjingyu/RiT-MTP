@@ -24,7 +24,7 @@ uint64_t MtpLearning::total() const {
     return n;
 }
 
-bool MtpLearning::open(const std::string& model, int window, bool head2, int64_t slots, int64_t context,
+bool MtpLearning::open(const std::string& model, int window, int head2, int64_t slots, int64_t context,
                        const std::string& kv) {
     try {
         fs::path dir;

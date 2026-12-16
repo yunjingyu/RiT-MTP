@@ -91,13 +91,13 @@ __device__ __forceinline__ int h2_level(float w, float s) { return min(3, max(0,
 
 // a thread a 32-value group: the row's group to 2-bit codes and a scale of least squared error among a few, then
 // stretched so the copy's dot products keep the row's length
-__global__ void q4_head2_pack_kernel(const uint8_t* __restrict__ head, bool q8, int64_t n_rows,
+__global__ void q4_head2_pack_kernel(const uint8_t* __restrict__ head, bool q8, int64_t n_rows, const int32_t* map,
                                      uint8_t* __restrict__ codes, unsigned short* __restrict__ scales) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n_rows * kH2RowScales) return;
     const int64_t row = i / kH2RowScales;
     const int g = (int) (i % kH2RowScales);
-    const uint8_t* hrow = head + (size_t) row * h2_row_bytes(q8);
+    const uint8_t* hrow = head + (size_t) (map ? map[row] : row) * h2_row_bytes(q8);
     float w[32];
     float amax = 1e-9f;
     for (int l = 0; l < 32; ++l) {
@@ -279,7 +279,7 @@ __global__ void __launch_bounds__(256) q4_head2_final_kernel(const float* __rest
     const int nc = min(n_c, kH2Cand);
     // exact scores
     for (int c = warp; c < nc; c += 8) {
-        const uint8_t* row = head + (size_t) ci[c] * h2_row_bytes(q8);
+        const uint8_t* row = head + (size_t) (row_tokens ? row_tokens[ci[c]] : ci[c]) * h2_row_bytes(q8);
         float a = 0.0f;
         for (int i = lane; i < kH2In; i += 32) a = fmaf(h2_value(row, i, q8), xs[i], a);
         a = warp_sum(a);
@@ -315,22 +315,23 @@ size_t q4_head2_scratch_bytes(int64_t n_rows) {
 
 bool q4_head2_type_supported(uint32_t type) { return type == 14u /* Q6_K */ || type == 8u /* Q8_0 */; }
 
-void q4_head2_pack(const void* head, uint32_t type, int n_in, int64_t n_rows, void* copy, void* stream) {
+void q4_head2_pack(const void* head, uint32_t type, int n_in, int64_t n_rows, void* copy, void* stream, const int32_t* map) {
     if (n_in != kH2In) throw std::logic_error("q4_head2_pack: rows of 2,048");
     if (!q4_head2_type_supported(type)) throw std::logic_error("q4_head2_pack: a Q6_K or Q8_0 head");
     uint8_t* codes = (uint8_t*) copy;
     unsigned short* scales = (unsigned short*) (codes + (size_t) n_rows * kH2RowCodes);  // FP16 bits
     const int64_t n = n_rows * kH2RowScales;
-    q4_head2_pack_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>((const uint8_t*) head, type == 8u, n_rows,
+    q4_head2_pack_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, static_cast<cudaStream_t>(stream)>>>((const uint8_t*) head, type == 8u, n_rows, map,
                                                                                  codes, scales);
     if (auto e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("q4_head2_pack: ") + cudaGetErrorString(e));
 }
 
 void q4_head2_pick(const void* copy, const void* head, uint32_t type, const float* x, int64_t n_rows, void* scratch,
-                   const int32_t* row_tokens, int32_t* token, float* prob, void* stream) {
+                   const int32_t* row_tokens, int32_t* token, float* prob, void* stream, int64_t packed_rows) {
+    if (packed_rows && packed_rows < n_rows) throw std::logic_error("q4_head2_pick: invalid tier");
     const int nb = (int) ((n_rows + kH2BlockRows - 1) / kH2BlockRows);
     const uint8_t* codes = (const uint8_t*) copy;
-    const uint32_t* sc2 = (const uint32_t*) (codes + (size_t) n_rows * kH2RowCodes);
+    const uint32_t* sc2 = (const uint32_t*) (codes + (size_t) (packed_rows ? packed_rows : n_rows) * kH2RowCodes);
     float2* part_ms = (float2*) scratch;
     float* part_val = (float*) (part_ms + nb);
     int32_t* part_idx = (int32_t*) (part_val + (size_t) nb * kH2Keep);

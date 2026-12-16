@@ -57,6 +57,9 @@ struct TilePlan {
     int pairs = 0;
 };
 void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream);
+// Only for a top-k plan with distinct experts per token. False leaves both stages to the caller.
+bool nv_window_tiles(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh,
+                     uint16_t* h, float* y, void* stream);
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
 
 /// resid[t][c] (BF16) = resid[t][c] + sum_k wgt[t][k] y[t * n_used + k][c] + sigmoid(sgate[t * ld]) shared[t][c], in fp32,

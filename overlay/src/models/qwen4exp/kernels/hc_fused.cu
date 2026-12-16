@@ -195,6 +195,7 @@ struct HcLaunch {
     int nb;          // CTAs (one per SM)
     int slot;        // counter set
     int nu;          // up slices (0: every CTA past the down items)
+    int reuse_norm;  // padding before dbg, keeping hot constant-memory offsets unchanged
     unsigned long long* dbg;   // bench only: per-CTA phase times [nb][16]
     int early;       // 1: the next kernel let in at the start; 2: once the previous kernel is done
     int chain;       // a later tile of a wide window: no wait at the start (the first tile's wait covers the kernel
@@ -880,9 +881,36 @@ __device__ void hc_up_cp(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, 
 
 // Before the down items are done: R' for the slice and R' * w_norm.
 template <int T>
-__device__ void hc_up_pre(const HcFusedArgs& a, UpSlice sl, int tid, char* smem) {
+__device__ void hc_up_pre(const HcFusedArgs& a, UpSlice sl, int tid, char* smem, int reuse) {
     const int nc = sl.nc;
     const UpSmem u = up_smem(smem, nc, T);
+#if __CUDA_ARCH__ < 900
+    // SM86 loses throughput above four rows from the additional live values. Keep the
+    // original striped loop for those widths, with no runtime branch in the wide kernels.
+    if constexpr (T >= 2 && T <= 4) {
+        if (reuse) {
+            // One warp per stream, two cohorts for T=4. No division by a runtime slice size.
+            constexpr int cohorts = T >= 4 ? 2 : 1;
+            const int c = (tid >> 5) & 3, dd = tid & 31, group = tid >> 7;
+            if (dd < nc && group < cohorts) {
+                const int i = c * N + sl.c0 + dd;
+                const float norm = a.w_norm[i];
+#pragma unroll
+                for (int t = 0; t < T; t += cohorts) {
+                    const int k = t + group;
+                    if (k >= T) break;
+                    const int idx = (k * HC + c) * nc + dd;
+                    float rv = a.R[(size_t)k * D + i];
+                    if (a.apply) rv = fmaf(bo_at<false>(a, k, sl.c0 + dd),
+                        2.0f * sigmoidf_(a.inj_prev[k * HC + c] / (float)HC), rv);
+                    u.rp[idx] = rv;
+                    u.px[idx] = rv * norm;
+                }
+            }
+            return;
+        }
+    }
+#endif
     for (int idx = tid; idx < T * HC * nc; idx += THREADS) {
         const int k = idx / (HC * nc), rem = idx - k * HC * nc, c = rem / nc, dd = rem - c * nc;
         const int i = c * N + sl.c0 + dd;
@@ -1361,7 +1389,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
                 const int c = tid / UPCM_SL, dd = tid - c * UPCM_SL;
                 s_udw[tid] = dd < sl.nc ? __ldg(reinterpret_cast<const float*>(a.i8_up + (size_t) D * LR) + c * N + sl.c0 + dd) : 0.0f;
             }
-            hc_up_pre<T>(a, sl, tid, smem);
+            hc_up_pre<T>(a, sl, tid, smem, L.reuse_norm);
             // the down items' sums by two bulk copies once they are all stored (past the item's shared memory), where
             // they fit; else read from global memory
             const int lst_off = (int) (((reinterpret_cast<char*>(s_udw + HC * UPCM_SL) - smem) + 127) & ~127);
@@ -2183,6 +2211,7 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     L.a = a;
 #if BASALT_CUDA_CC < 90
     static const bool ahead = basalt::core::exp_flag("hc_norm_ahead", 0) != 0;
+    L.reuse_norm = basalt::core::exp_flag("hc_window", 0);
     if (!ahead) L.a.pf[0] = nullptr;
     else if (a.pf[0] != nullptr) {
         static const bool logged = [] {

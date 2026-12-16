@@ -330,7 +330,7 @@ __device__ __forceinline__ float chains(const float (&a)[4][4], int i) {
 
 /// Gate/up with the SwiGLU: work item blockIdx.x = tile * (2 n_ff / ROWS) + row block; writes h [entry][n_ff] in the
 /// down's activation layout (f16 for an NVFP4 down, bf16 for MXFP8). X: the rows of the entries' tokens [row][n_embd].
-template<int TY, int K, class C>
+template<int TY, int K, class C, bool Direct = false>
 __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -342,11 +342,23 @@ __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertL
     const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
     pdl_wait();   // the plan
     pdl_launch_dependents();
-    if (threadIdx.x < 32) find_tile<C::TT>(P, tile, s_t);
-    __syncthreads();
-    const int gi = s_t[0];
-    if (gi < 0) return;
-    const int e0 = s_t[1], n = s_t[2], i0 = rblk * C::ROWS / 2;
+    int gi, e0, n;
+    if constexpr (Direct) {
+        // Top-K has distinct ids within a token. At most TT tokens => exactly one tile per nonempty group.
+        // Load starts directly, avoiding a group scan and a CTA-wide barrier for every output stripe.
+        if (tile >= *P.n_groups) return;
+        gi = tile;
+        e0 = P.start[gi];
+        n = P.start[gi + 1] - e0;
+    } else {
+        if (threadIdx.x < 32) find_tile<C::TT>(P, tile, s_t);
+        __syncthreads();
+        gi = s_t[0];
+        if (gi < 0) return;
+        e0 = s_t[1];
+        n = s_t[2];
+    }
+    const int i0 = rblk * C::ROWS / 2;
     const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
     for (int r = threadIdx.x; r < C::ROWS; r += C::NT) {
         const bool up = r >= C::ROWS / 2;
@@ -405,7 +417,7 @@ __device__ __forceinline__ void run_finishes(const F& f, const int* s_fin, int n
 /// Down: work item blockIdx.x = tile * (n_embd / ROWS) + row block writes rows dst[e] [n_embd] (fp32) of its entries;
 /// with `fin`, then counts them on its segments' tickets and runs the finishes it completes. A programmatic dependent of
 /// gate/up: the plan and the first weights before its wait.
-template<int TY, int K, class C, class F>
+template<int TY, int K, class C, class F, bool Direct = false>
 __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -419,11 +431,23 @@ __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayo
     const int tid = threadIdx.x;
     const int nblk = (int) L.n_embd / C::ROWS;
     const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
-    if (tid < 32) find_tile<C::TT>(P, tile, s_t);   // the plan came before gate/up
-    __syncthreads();
-    const int gi = s_t[0];
-    if (gi < 0) return;
-    const int e0 = s_t[1], n = s_t[2], n0 = rblk * C::ROWS;
+    int gi, e0, n;
+    if constexpr (Direct) {
+        // Top-K has distinct ids within a token. At most TT tokens => exactly one tile per nonempty group.
+        // Load starts directly, avoiding a group scan and a CTA-wide barrier for every output stripe.
+        if (tile >= *P.n_groups) return;
+        gi = tile;
+        e0 = P.start[gi];
+        n = P.start[gi + 1] - e0;
+    } else {
+        if (threadIdx.x < 32) find_tile<C::TT>(P, tile, s_t);
+        __syncthreads();
+        gi = s_t[0];
+        if (gi < 0) return;
+        e0 = s_t[1];
+        n = s_t[2];
+    }
+    const int n0 = rblk * C::ROWS;
     const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
     for (int r = tid; r < C::ROWS; r += C::NT) s_rowp[r] = blob + L.down_off + (size_t) (n0 + r) * C::ROWB;
     if (tid < C::TT) s_arow[tid] = e0 + tid;
