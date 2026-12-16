@@ -574,6 +574,7 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
 }
 
 void QfnSession::end_prompt() {
+    if (e_.learn_on_) e_.learning_.finish();  // also close cancelled or batched requests
     if (!reading_) return;
     reading_ = false;
     std::string err;

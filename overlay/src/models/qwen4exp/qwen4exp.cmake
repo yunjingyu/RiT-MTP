@@ -42,6 +42,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/qsa_dec_fused.cu
   src/models/qwen4exp/kernels/q5k_head.cu
   src/models/qwen4exp/kernels/q6k_head.cu
+  src/models/qwen4exp/kernels/mtp_head2.cu
   src/models/qwen4exp/kernels/q80_proxy.cu
   src/models/qwen4exp/kernels/q80_vhead.cu
   src/models/qwen4exp/kernels/qsa_prompt_union.cu

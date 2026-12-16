@@ -19,6 +19,7 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/draft_cum.hpp"
+#include "mtp_learning.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/core/conversation_memory.hpp"
@@ -640,6 +641,8 @@ private:
     int solo_drawn_n_ = 0;
     basalt::core::DraftCumAdapt solo_cum_{draft_table()};
     // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
+    MtpLearning learning_;
+    bool learn_on_ = false;
     bool solo_rule_on_ = false;
     bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
     bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)

@@ -221,6 +221,7 @@ Result QfnEngine::solo_kept(int keep) {
     std::string e;
     solo_kept_ = keep;
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
+    if (learn_on_) learning_.observe(solo_conf_, solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
     if (solo_rule_on_ && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence
         float lp[basalt::kernels::kLogprobStride];
@@ -252,11 +253,15 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
         // window's rows (timed from window start to window start, a window's drafts would price the one before it)
         const auto now = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
-        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0)
-            solo_rule_.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
+        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0) {
+            const int rows = solo_skipped_ ? 0 : solo_T_;
+            if (learn_on_ && rows <= core::kDraftRuleMax + 1 && solo_rule_.warm[rows] >= 2) learning_.observe_ms(rows, ms);
+            solo_rule_.observe_ms(rows, ms);
+        }
         solo_w0_ = now;
         solo_dpos_ = pos;
         solo_rule_.fill(solo_rule_now_);
+        if (learn_on_) learning_.fill(solo_rule_now_, solo_rule_);
         if (solo_skip_on_ && mtp.can_defer() && basalt::core::DraftRuleAdapt::skip_drafts(solo_rule_now_, S_mtp)) {
             // no drafts: the kept rows wait in the main sequence's store for the next round that drafts (NInfer's
             // bypass), and the commit goes out now

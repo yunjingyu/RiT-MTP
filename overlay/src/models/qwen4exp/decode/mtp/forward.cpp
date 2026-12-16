@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/mtp_head2.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 
@@ -70,7 +71,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
     const bool pdl_ok = kv_par && !st_.kv_rot && qsa_dec_fused_supported(s) &&
                         qsa_dec_attn_supported(qsa_attn_pools(st_), s) && par_ && dec_draft_hcf() && have_pre_;
     // in every full row the head's blocks start with the final mixer read (they read only weights before they wait)
-    const bool head_pdl = pdl_ok || (full && par_ && dec_draft_hcf());
+    const bool head2 = full && T == 1 && screen_ && exp_flag("mtp_head2", 0) != 0;
+    const bool head_pdl = !head2 && (pdl_ok || (full && par_ && dec_draft_hcf()));
     std::unique_ptr<PdlScope> psc;
     auto pscope = [&](bool first_plain) {
         psc.reset();
@@ -314,7 +316,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             fa[0].w_inject = nullptr; fa[0].eps = EPS; fa[0].lo = lo_; fa[0].rs = rs_; fa[0].mixed = sample_;
             if (T != 1) { err = "mtp: the one-kernel mixer read runs one row"; return false; }
             HcFusedArgs h = hcf_args(fa, 1, xn_, (int) g_->n_embd);
-            if (hc_fused_q8_rows_ok()) { h.xq = xq_; mixer_q8 = true; }
+            if (!head2 && hc_fused_q8_rows_ok()) { h.xq = xq_; mixer_q8 = true; }
             h.next_early = head_pdl;   // the head's blocks start with the read
             hc_fused_read(h, cs);
             pscope_off();
@@ -332,6 +334,11 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         }
         if (capture_h_ && draft_h_ != nullptr)   // the draft row's pre-head hidden: the block drafter's T1 conditioner input
             cudaMemcpyAsync(draft_h_, sample_, (size_t) g_->n_embd * 4, cudaMemcpyDeviceToDevice, cs);
+        if (head2) {
+            kernels::q4_head2_pick(screen_, head_->weights(), head_->type(), sample_, n_vocab_,
+                                   screen_scr_, nullptr, out_ids_, probs_, cs);
+            return true;
+        }
         if (!mixer_q8) native_quantize_q8_1(sample_, xq_, (int) N, T, cs);
         const bool sub = dvocab_ != nullptr;
         // the argmax drafts over the base rows only on tier 0

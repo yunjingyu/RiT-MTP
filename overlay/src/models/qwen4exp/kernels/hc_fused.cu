@@ -29,6 +29,7 @@
 #include <unordered_map>
 #include <vector>
 #include "basalt/log.hpp"
+#include "basalt/core/diag.hpp"
 
 namespace basalt::kernels {
 namespace {
@@ -1487,6 +1488,15 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
         item = s_item;
     }
 
+    // SM86 has no bulk prefetch or PDL. Stripe the next norm over this read's
+    // resident CTAs. A warp issues one hint per 32-byte sector before retiring.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && __CUDA_ARCH__ < 900
+    if (tid < 32 && a.pf[0] != nullptr) {
+        const char* next = static_cast<const char*>(a.pf[0]);
+        for (size_t off = ((size_t)blockIdx.x * 32 + tid) * 32; off < a.pf_bytes[0]; off += (size_t)gridDim.x * 1024)
+            asm volatile("prefetch.global.L2 [%0];" :: "l"(next + off) : "memory");
+    }
+#endif
     // the next read's weights into L2, then the counters back to zero once every CTA is through
     if (tid == 0) {
 #pragma unroll
@@ -2171,6 +2181,17 @@ static void hc_fused_read_tile(const HcFusedArgs& a, void* stream, bool chain = 
     }
     HcLaunch L{};
     L.a = a;
+#if BASALT_CUDA_CC < 90
+    static const bool ahead = basalt::core::exp_flag("hc_norm_ahead", 0) != 0;
+    if (!ahead) L.a.pf[0] = nullptr;
+    else if (a.pf[0] != nullptr) {
+        static const bool logged = [] {
+            basalt::log::info("basalt hc", "hc_norm_ahead: next norm via SM8x L2 prefetch");
+            return true;
+        }();
+        (void) logged;
+    }
+#endif
     L.nb = d.sms;
     L.slot = g_slot;
     g_slot = (g_slot + 1) % NSLOT;

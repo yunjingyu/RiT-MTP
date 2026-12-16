@@ -202,6 +202,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/qfn_session.cpp
   src/models/qwen4exp/serve/qfn_slots.cpp
   src/models/qwen4exp/serve/qfn_read.cpp
+  src/models/qwen4exp/serve/mtp_learning.cpp
   src/models/qwen4exp/serve/qfn_serve.cpp
   src/models/qwen4exp/serve/qfn_solo.cpp
   src/models/qwen4exp/serve/qfn_vision.cpp
@@ -302,6 +303,10 @@ if(BUILD_TESTING)
   target_include_directories(mtp_plan_bytes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(mtp_plan_bytes_test PRIVATE model_qwen4exp warnings)
   basalt_cpu_test(NAME mtp_plan_bytes_test COMMAND mtp_plan_bytes_test)
+  add_executable(mtp_head2_parity tests/kernels/mtp_head2_parity.cu)
+  target_include_directories(mtp_head2_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(mtp_head2_parity PRIVATE model_qwen4exp_kernels CUDA::cudart)
+  basalt_gpu_test(NAME mtp_head2_parity COMMAND mtp_head2_parity)
   # the draft pages a slot copy takes from a sequence that ran on past its end (host only)
   add_executable(mtp_store_span_test tests/models/qwen4exp/mtp_store_span_test.cpp)
   target_include_directories(mtp_store_span_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

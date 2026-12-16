@@ -11,6 +11,7 @@
 #include "basalt/core/diag.hpp"
 
 #include <cmath>
+#include <cstdint>
 
 #if defined(__CUDACC__)
 #define DRAFT_CUM_HD __host__ __device__
@@ -103,6 +104,9 @@ struct DraftCumAdapt {
 /// host's wait apply the same arithmetic in the same order.
 constexpr int kDraftRuleMax = 16;
 struct DraftRule {
+    // Per-depth (4+ pooled) by six confidence bins, for the prior round's outcome.
+    // A zero entry is the identity so disabled profiles preserve the original rule.
+    float correction[4][6] = {};
     float on = 0.0f;                     ///< > 0.5: this rule; else the cumulative threshold
     float cost[kDraftRuleMax + 2] = {};  ///< round ms by window rows (index 0: a round that made no drafts)
     float hist[kDraftRuleMax] = {};      ///< measured survival by depth
@@ -115,15 +119,24 @@ DRAFT_CUM_HD inline float draft_rule_chance(float hist, float p) {
     return 1.0f / (1.0f + expf(-x));
 }
 
+static_assert(4 * sizeof(int32_t) + sizeof(DraftRule) <= 256, "mapped MTP row capacity");
+DRAFT_CUM_HD inline int draft_bin(float p) {
+    return p < 0.30f ? 0 : p < 0.50f ? 1 : p < 0.70f ? 2 : p < 0.85f ? 3 : p < 0.95f ? 4 : 5;
+}
+DRAFT_CUM_HD inline float draft_calibrated(const DraftRule& r, int i, float p) {
+    const float factor = r.correction[i < 3 ? i : 3][draft_bin(p)];
+    return draft_rule_chance(r.hist[i], factor > 0.0f ? p * factor : p);
+}
+
 /// Whether draft j stays: probs[0..j] are the drafts' own probabilities.
 DRAFT_CUM_HD inline bool draft_rule_keep(const float* probs, int j, const DraftRule& r) {
     if (j + 2 > kDraftRuleMax + 1) return false;
     float c = 1.0f, e = 1.0f;
     for (int i = 0; i < j; ++i) {
-        c = c * draft_rule_chance(r.hist[i], probs[i]);
+        c = c * draft_calibrated(r, i, probs[i]);
         e = e + c;
     }
-    c = c * draft_rule_chance(r.hist[j], probs[j]);
+    c = c * draft_calibrated(r, j, probs[j]);
     return c * r.cost[j + 1] >= e * (r.cost[j + 2] - r.cost[j + 1]);
 }
 
@@ -206,7 +219,7 @@ struct DraftRuleAdapt {
         double c = 1.0, e = 1.0, best = 1.0 / r.cost[1];
         int best_t = 1;
         for (int t = 2; t <= n + 1 && t <= cap && t <= kDraftRuleMax + 1; ++t) {
-            c *= draft_rule_chance(r.hist[t - 2], probs[t - 2]);
+            c *= draft_calibrated(r, t - 2, probs[t - 2]);
             e += c;
             if (e / r.cost[t] > best) { best = e / r.cost[t]; best_t = t; }
         }

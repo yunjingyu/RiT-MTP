@@ -1592,7 +1592,7 @@ public:
     }
     void shed_low() { rt_.shed_if_low(); }
     void stamp_loop_end() {}
-    void decode_end() {}
+    void decode_end() { if (!ppl && !batch_first) rt_.session().end_answer(); }
 
 private:
     Flow prepare_image() override;

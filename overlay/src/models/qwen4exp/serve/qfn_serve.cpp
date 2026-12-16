@@ -272,8 +272,22 @@ int QfnEngine::serve() {
         at_exit();
         return rc;
     }
+    // Arm only after graph warm-up so synthetic rows never enter the persistent profile.
+    learn_on_ = basalt::core::exp_flag("mtp_learn", 0) != 0;
+    if (learn_on_) {
+        if (!mtp_on || df_on || dm_on || !stages.empty() || o.batch > 1) {
+            basalt::log::error("basalt mtp", "mtp_learn needs a single MTP session");
+            return 1;
+        }
+        solo_rule_on_ = true;
+        solo_skip_on_ = basalt::core::exp_flag("mtp_skip", 0) != 0;
+        solo_rule_.use_top1 = basalt::core::exp_flag("mtp_top1", 0) != 0;
+        if (!learning_.open(o.model, S_mtp, basalt::core::exp_flag("mtp_head2", 0) != 0,
+                            xcache.slots(), o.max_context, o.kv)) return 1;
+    }
     loan_return_ready_ = true;
     const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
+    if (learn_on_) learning_.finish();
     at_exit();
     return code;
 }

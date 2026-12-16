@@ -1,6 +1,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/mtp_head2.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 
@@ -37,6 +38,8 @@ static uint64_t q4_row_bytes(int64_t n_in) { return (uint64_t) (n_in / 32) * 18;
 
 uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int head_type, int64_t n_vocab) const {
     uint64_t bytes = head_logits_ ? 0 : (uint64_t) max_t_ * (uint64_t) n_vocab * sizeof(float);
+    if (exp_flag("mtp_head2", 0) != 0)
+        return bytes + kernels::q4_head2_bytes(n_vocab) + kernels::q4_head2_scratch_bytes(n_vocab);
     const bool q4 = head_type == GGML_Q8_0 && q4_mode() > 0;
     if (q4 && q4_mode() == 2) return q4_ ? bytes : bytes + (uint64_t) n_vocab * q4_row_bytes(g_->n_embd);
     if (q4 && q4_mode() == 3 && basalt::kernels::q80_screen_supported((int) g_->n_embd))
@@ -116,6 +119,26 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
         cudaMalloc((void**) &head_logits_, (size_t) max_t_ * (size_t) n_vocab_ * sizeof(float)) != cudaSuccess) {
         err = "mtp: the draft logits do not fit";
         return false;
+    }
+    if (exp_flag("mtp_head2", 0) != 0) {
+        if (g_->n_embd != 2048 || !kernels::q4_head2_type_supported(head->type()) ||
+            !head->weights() || head->planes() || q4_mode() || exp_flag("spec_log", 0)) {
+            err = "mtp_head2 needs 2048-wide plain Q6_K or Q8_0, without mtp_q4head or spec_log";
+            return false;
+        }
+        if (!screen_) {
+            const size_t nb = kernels::q4_head2_bytes(n_vocab_), sb = kernels::q4_head2_scratch_bytes(n_vocab_);
+            if (cudaMalloc(&screen_, nb) != cudaSuccess || cudaMalloc(&screen_scr_, sb) != cudaSuccess) {
+                err = "mtp_head2: screen and scratch do not fit"; return false;
+            }
+            try { kernels::q4_head2_pack(head->weights(), head->type(), 2048, n_vocab_, screen_, nullptr); }
+            catch (const std::exception& ex) { err = ex.what(); return false; }
+            if (cudaDeviceSynchronize() != cudaSuccess) { err = "mtp_head2: packing failed"; return false; }
+            vram_ += nb + sb;
+            basalt::log::info("basalt mtp", "head2: %lld rows, width 2048, %.2f MiB, exact shortlist from type %d",
+                              (long long)n_vocab_, (nb + sb) / 1048576.0, head->type());
+        }
+        return true;
     }
     const bool q4 = head->type() == GGML_Q8_0 && q4_mode() > 0;
     if (q4 && q4_mode() == 2 && q4_ == nullptr) {   // the whole vocabulary in Q4_0, no subset
