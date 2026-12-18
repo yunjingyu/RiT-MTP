@@ -1,6 +1,6 @@
 # RiT-MTP contributions. Copyright (c) 2026 BaireDon (yunjingyu)
 # https://github.com/yunjingyu/RiT-MTP
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-RiT-MTP-Noncommercial-1.0
 """Build a per-head angular index once on the CPU, before loading the engine."""
 from pathlib import Path
 import hashlib, os, struct, sys, json

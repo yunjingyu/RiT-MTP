@@ -1,0 +1,19 @@
+RiT-MTP 1.0.0
+Copyright (c) 2026 BaireDon (yunjingyu)
+https://github.com/yunjingyu/RiT-MTP
+
+The original standalone RiT-MTP implementation, documentation and branding
+in this distribution are covered by the RiT-MTP Noncommercial Attribution
+License 1.0 (LICENSE). Display the supplied logo with the address above.
+Commercial use requires separate prior written permission.
+
+This release extracts the K4 draft head, vocabulary routing, calibration and
+learning into a library. It separates the host's verification cost table
+from the module's acceptance statistics and exports a CMake target.
+
+The head interface, MTP probability bins and profile compatibility code
+derive from Basalt-Ampere 2e2f70e0ee89864018748c18b5aed54da928b219.
+Retain LICENSES/Basalt-MIT.txt and THIRD_PARTY_LICENSES for the inherited components.
+Earlier distributions retain the terms under which they were published.
+
+No model files, user profiles, verifier or KV engine are distributed here.

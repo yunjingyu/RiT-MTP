@@ -1,22 +1,46 @@
-MIT License
+RiT-MTP Noncommercial Attribution License 1.0
+Copyright (c) 2026 BaireDon (yunjingyu)
 
-Copyright (c) 2026 Jesús Gulfo
-Copyright (c) 2026 BaireDon (yunjingyu) for the RiT-MTP contributions
+1. Scope
+This license covers the original RiT-MTP software, documentation and logo
+distributed with this notice, to the extent controlled by the copyright
+holder. It does not change the licenses of Basalt, RiT-KV, other third-party
+components or model weights. It does not grant rights in third-party marks.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+2. Permission
+Subject to the conditions below, you may use, copy, study, modify, integrate
+and redistribute RiT-MTP in source or binary form for noncommercial purposes.
+Noncommercial means that the use is not primarily directed toward commercial
+advantage or monetary compensation.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+3. Commercial use
+Commercial use requires separate prior written permission from the copyright
+holder. This includes incorporating RiT-MTP into a commercial product, paid
+hosting or inference, and internal use for commercial operations. Attribution
+alone does not authorize commercial use.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+4. Attribution
+For every use, prominently display the supplied unaltered RiT-MTP logo and
+the following repository address together, clearly identifying RiT-MTP.
+
+    https://github.com/yunjingyu/RiT-MTP
+
+Use a visible About, Credits, settings or equivalent screen in interactive
+applications. For a library, command-line application or headless service,
+include both in the accompanying README or documentation accessible to users.
+For private use, retaining the accompanying README with the logo and address
+satisfies this requirement. Use a clickable link where supported. You may
+resize the logo proportionally and choose either supplied color variant.
+Permission to display the logo is limited to truthful identification and
+attribution. Do not imply endorsement.
+
+5. Redistribution
+Keep this license, the copyright notice, the supplied logo and applicable
+third-party notices with copies and modified versions. Identify modifications.
+The original RiT-MTP portions remain subject to these terms. No attribution
+is required on individual generated answers solely because of this license.
+
+6. Warranty
+RiT-MTP is provided as is, without warranties of any kind. To the extent
+permitted by applicable law the copyright holder is not liable for damages
+arising from its use. No other rights are granted by this license.
